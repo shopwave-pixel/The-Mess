@@ -1,0 +1,283 @@
+<script>
+  var STATE = {
+    boot: null,
+    token: null,
+    user: null,
+    dashboard: null,
+    tab: 'dashboard',
+    month: '',
+  };
+
+  function esc(val) {
+    return String(val == null ? '' : val)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function runGAS(fnName) {
+    var args = Array.prototype.slice.call(arguments, 1);
+    return new Promise(function (resolve, reject) {
+      var runner = google.script.run.withSuccessHandler(resolve).withFailureHandler(reject);
+      runner[fnName].apply(runner, args);
+    });
+  }
+
+  function fmtBDT(val) {
+    var safe = Number(val) || 0;
+    var neg = safe < -0.0001;
+    var parts = Math.abs(safe).toFixed(2).split('.');
+    var intPart = parts[0];
+    if (intPart.length > 3) {
+      intPart = intPart.slice(0, -3).replace(/\B(?=(\d{2})+(?!\d))/g, ',') + ',' + intPart.slice(-3);
+    }
+    return (neg ? '-' : '') + '৳' + intPart + '.' + parts[1];
+  }
+
+  function loadBoot() {
+    runGAS('apiGetBootstrapStatus')
+      .then(function (res) {
+        STATE.boot = res;
+        render();
+      })
+      .catch(function (err) {
+        document.getElementById('app').innerHTML =
+          '<div style="max-width:480px;margin:48px auto;" class="card"><div class="err">' +
+          esc(err.message) + '</div></div>';
+      });
+  }
+
+  function refreshDashboard() {
+    return runGAS('apiGetDashboard', STATE.token, STATE.month).then(function (dash) {
+      STATE.dashboard = dash;
+      render();
+    });
+  }
+
+  function render() {
+    var root = document.getElementById('app');
+    if (!STATE.boot) {
+      root.innerHTML = '<div style="padding:48px;text-align:center;color:var(--muted);">Loading MRINAL MESS...</div>';
+      return;
+    }
+    if (!STATE.token) {
+      renderLogin(root);
+      return;
+    }
+    renderWorkspace(root);
+  }
+
+  function renderLogin(root) {
+    if (STATE.user && STATE.user.mustChangePassword) {
+      root.innerHTML =
+        '<div style="max-width:460px;margin:52px auto;padding:0 16px;">' +
+        '  <div class="card">' +
+        '    <div class="display" style="font-size:19px;font-weight:800;">Create Personal Password</div>' +
+        '    <p style="font-size:13px;color:var(--muted);line-height:1.5;margin-top:6px;">' +
+        '      Member <b>' + esc(STATE.user.fullName) + '</b> (' + esc(STATE.user.loginId || STATE.user.username) + ') must replace their temporary password before entering MEAL 2027.' +
+        '    </p>' +
+        '    <div id="rot-err" class="err" style="display:none;"></div>' +
+        '    <label style="font-size:12px;font-weight:600;">Current Temporary Password</label>' +
+        '    <input id="rot-cur" type="password" class="input" style="margin:6px 0 12px;" />' +
+        '    <label style="font-size:12px;font-weight:600;">New Personal Password (8+ chars, upper, lower, number)</label>' +
+        '    <input id="rot-new" type="password" class="input" style="margin:6px 0 12px;" />' +
+        '    <label style="font-size:12px;font-weight:600;">Confirm New Password</label>' +
+        '    <input id="rot-cnf" type="password" class="input" style="margin:6px 0 16px;" />' +
+        '    <button id="rot-btn" class="btn btn-teal" style="width:100%;">Save Personal Password &amp; Enter</button>' +
+        '  </div>' +
+        '</div>';
+
+      document.getElementById('rot-btn').onclick = function () {
+        var cur = document.getElementById('rot-cur').value;
+        var nxt = document.getElementById('rot-new').value;
+        var cnf = document.getElementById('rot-cnf').value;
+        if (nxt !== cnf) {
+          var el = document.getElementById('rot-err');
+          el.style.display = 'block';
+          el.textContent = 'New passwords do not match.';
+          return;
+        }
+        runGAS('apiChangeOwnPassword', STATE.token, cur, nxt)
+          .then(function (res) {
+            if (res.token) STATE.token = res.token;
+            STATE.user.mustChangePassword = false;
+            return refreshDashboard();
+          })
+          .catch(function (err) {
+            var el = document.getElementById('rot-err');
+            el.style.display = 'block';
+            el.textContent = err.message;
+          });
+      };
+      return;
+    }
+
+    var needSetup = !STATE.boot.databaseInitialized || !STATE.boot.hasAdminAccount;
+    var savedLoginId = localStorage.getItem('mrinal_mess_remembered_login_id') || '';
+    var maintBanner = STATE.boot.maintenanceMode
+      ? '<div class="err" style="background:#FFFBEB;border-color:#FDE68A;color:#92400E;"><b>Maintenance Mode Active:</b> ' + esc(STATE.boot.maintenanceMessage || 'Only Master Admin (MRINAL) may sign in.') + '</div>'
+      : '';
+
+    root.innerHTML =
+      '<div style="min-height:100vh;display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));background:var(--bg);">' +
+      '  <div style="background:#0B1324;color:#fff;padding:48px 36px;display:flex;flex-direction:column;justify-content:space-between;">' +
+      '    <div>' +
+      '      <div class="display" style="font-size:22px;font-weight:800;letter-spacing:-0.02em;">MRINAL MESS</div>' +
+      '      <div style="font-size:12px;color:#14B8A6;margin-top:4px;font-weight:600;">MEAL 2027 · Smart Mess Management</div>' +
+      '      <p style="margin-top:28px;font-size:14px;line-height:1.6;color:#CBD5E1;max-width:420px;">' +
+      '        Unified financial ledger, transparent Lunch &amp; Dinner accounting, monthly closing locks, and private member statements.' +
+      '      </p>' +
+      '    </div>' +
+      '    <div style="font-size:11px;color:#94A3B8;">Private Member Access · Currency BDT (৳) · Asia/Dhaka</div>' +
+      '  </div>' +
+      '  <div style="display:flex;align-items:center;justify-content:center;padding:36px 20px;">' +
+      '    <div class="card" style="width:100%;max-width:420px;">' +
+      '      <div style="margin-bottom:20px;">' +
+      '        <div class="display" style="font-size:20px;font-weight:800;letter-spacing:-0.02em;">' + (needSetup ? 'Initial Workspace Setup' : 'Sign In to MRINAL MESS') + '</div>' +
+      '        <div style="font-size:12px;color:var(--muted);margin-top:4px;">' + (needSetup ? 'Initialize 18-sheet Master Database & Master Admin.' : 'Enter your assigned Login ID and password.') + '</div>' +
+      '      </div>' +
+      maintBanner +
+      '      <div id="auth-err" class="err" style="display:none;"></div>' +
+      (needSetup
+        ? '<label style="font-size:12px;font-weight:600;">Admin Login ID</label>' +
+          '<input id="su-lid" type="text" class="input" value="MRINAL001" style="margin:6px 0 12px;text-transform:uppercase;" />' +
+          '<label style="font-size:12px;font-weight:600;">Master Admin Password (8+ chars, upper, lower &amp; number)</label>' +
+          '<input id="su-pwd" type="password" class="input" style="margin:6px 0 14px;" />' +
+          '<button id="su-btn" class="btn btn-teal" style="width:100%;">Create Master Database &amp; Claim MRINAL</button>'
+        : '<label style="font-size:12px;font-weight:600;">Login ID</label>' +
+          '<input id="lg-user" type="text" class="input" value="' + esc(savedLoginId) + '" placeholder="e.g., MRINAL001 or SALMAN001" style="margin:6px 0 14px;text-transform:uppercase;" />' +
+          '<label style="font-size:12px;font-weight:600;">Password</label>' +
+          '<div style="position:relative;margin:6px 0 12px;">' +
+          '  <input id="lg-pwd" type="password" class="input" style="padding-right:64px;" placeholder="Enter password" />' +
+          '  <button id="lg-toggle" type="button" style="position:absolute;right:8px;top:50%;transform:translateY(-50%);background:none;border:none;font-size:11px;font-weight:600;color:var(--teal);cursor:pointer;">Show</button>' +
+          '</div>' +
+          '<label style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted);margin-bottom:16px;">' +
+          '  <input id="lg-rem" type="checkbox" ' + (savedLoginId ? 'checked' : '') + ' /> Remember Login ID' +
+          '</label>' +
+          '<button id="lg-btn" class="btn btn-primary" style="width:100%;">Sign In</button>') +
+      '    </div>' +
+      '  </div>' +
+      '</div>';
+
+    if (needSetup) {
+      document.getElementById('su-btn').onclick = function () {
+        var lid = document.getElementById('su-lid').value;
+        var pwd = document.getElementById('su-pwd').value;
+        runGAS('apiSetupMasterAdmin', pwd, lid)
+          .then(function (res) {
+            STATE.token = res.token;
+            STATE.user = res.user;
+            return refreshDashboard();
+          })
+          .catch(function (err) {
+            var el = document.getElementById('auth-err');
+            el.style.display = 'block';
+            el.textContent = err.message;
+          });
+      };
+    } else {
+      var toggleBtn = document.getElementById('lg-toggle');
+      var pwdInput = document.getElementById('lg-pwd');
+      toggleBtn.onclick = function () {
+        var showing = pwdInput.type === 'text';
+        pwdInput.type = showing ? 'password' : 'text';
+        toggleBtn.textContent = showing ? 'Show' : 'Hide';
+      };
+
+      document.getElementById('lg-btn').onclick = function () {
+        var u = document.getElementById('lg-user').value.trim().toUpperCase();
+        var p = document.getElementById('lg-pwd').value;
+        if (u.indexOf('@') !== -1) {
+          var el = document.getElementById('auth-err');
+          el.style.display = 'block';
+          el.textContent = 'Sign in using your assigned Login ID, not your email address.';
+          return;
+        }
+        if (document.getElementById('lg-rem').checked && u) {
+          localStorage.setItem('mrinal_mess_remembered_login_id', u);
+        } else {
+          localStorage.removeItem('mrinal_mess_remembered_login_id');
+        }
+        runGAS('apiLogin', u, p)
+          .then(function (res) {
+            STATE.token = res.token;
+            STATE.user = res.user;
+            if (res.user && res.user.mustChangePassword) {
+              render();
+              return null;
+            }
+            return refreshDashboard();
+          })
+          .catch(function (err) {
+            var el = document.getElementById('auth-err');
+            el.style.display = 'block';
+            el.textContent = err.message;
+          });
+      };
+    }
+  }
+
+  function renderWorkspace(root) {
+    var d = STATE.dashboard;
+    var k = d.kpis;
+    var rows = d.memberSummaries.map(function (m) {
+      return '<tr>' +
+        '<td class="mono"><b>' + esc(m.username) + '</b></td>' +
+        '<td class="num">' + fmtBDT(m.totalDeposit) + '</td>' +
+        '<td class="num">' + m.lunchCount + '</td>' +
+        '<td class="num">' + m.dinnerCount + '</td>' +
+        '<td class="num">' + m.totalMeals + '</td>' +
+        '<td class="num">' + fmtBDT(m.mealCost) + '</td>' +
+        '<td class="num" style="font-weight:700;color:' + (m.balance >= 0 ? 'var(--green)' : 'var(--red)') + ';">' + fmtBDT(m.balance) + '</td>' +
+      '</tr>';
+    }).join('');
+
+    root.innerHTML =
+      '<div class="shell">' +
+      '  <aside class="sidebar">' +
+      '    <div>' +
+      '      <div class="display" style="font-size:17px;font-weight:800;padding:8px 12px 18px;color:#fff;">MRINAL MESS</div>' +
+      '      <button class="nav-btn active">Dashboard</button>' +
+      '    </div>' +
+      '    <div style="padding:12px;">' +
+      '      <div class="mono" style="font-size:12px;font-weight:600;color:#fff;">' + esc(STATE.user.loginId || STATE.user.username) + '</div>' +
+      '      <div style="font-size:11px;color:#94A3B8;margin-bottom:12px;">' + esc(STATE.user.username) + ' · ' + esc(STATE.user.role) + '</div>' +
+      '      <button id="btn-logout" class="btn" style="width:100%;">Sign Out</button>' +
+      '    </div>' +
+      '  </aside>' +
+      '  <main class="main">' +
+      '    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:18px;">' +
+      '      <div><h1 class="display" style="margin:0;font-size:20px;">Financial &amp; Meal Overview</h1>' +
+      '      <div style="font-size:12px;color:var(--muted);">Period: ' + esc(d.selectedMonth) + ' · Date: ' + esc(d.todayDate) + '</div></div>' +
+      '      <button id="btn-sync" class="btn btn-primary">Refresh Data</button>' +
+      '    </div>' +
+      '    <div class="kpi-grid">' +
+      '      <div class="card"><div style="font-size:12px;color:var(--muted);">Total Deposits</div><div class="mono" style="font-size:20px;font-weight:700;margin-top:6px;">' + fmtBDT(k.totalDeposits) + '</div></div>' +
+      '      <div class="card"><div style="font-size:12px;color:var(--muted);">Total Expenses</div><div class="mono" style="font-size:20px;font-weight:700;margin-top:6px;">' + fmtBDT(k.totalExpenses) + '</div></div>' +
+      '      <div class="card"><div style="font-size:12px;color:var(--muted);">Remaining Cash</div><div class="mono" style="font-size:20px;font-weight:700;margin-top:6px;">' + fmtBDT(k.remainingCash) + '</div></div>' +
+      '      <div class="card"><div style="font-size:12px;color:var(--muted);">Total Meals (L+D)</div><div class="mono" style="font-size:20px;font-weight:700;margin-top:6px;">' + k.totalMeals + '</div></div>' +
+      '      <div class="card"><div style="font-size:12px;color:var(--muted);">Current Meal Rate</div><div class="mono" style="font-size:20px;font-weight:700;color:var(--teal);margin-top:6px;">' + fmtBDT(k.mealRate) + '</div></div>' +
+      '      <div class="card"><div style="font-size:12px;color:var(--muted);">Active Members</div><div class="mono" style="font-size:20px;font-weight:700;margin-top:6px;">' + k.activeMembers + '</div></div>' +
+      '    </div>' +
+      '    <div class="card">' +
+      '      <h3 class="display" style="margin:0 0 12px;font-size:15px;">Member Financial Summary</h3>' +
+      '      <div style="overflow-x:auto;"><table><thead><tr><th>Member</th><th class="num">Deposit</th><th class="num">Lunch</th><th class="num">Dinner</th><th class="num">Total Meals</th><th class="num">Meal Cost</th><th class="num">Balance</th></tr></thead>' +
+      '      <tbody>' + rows + '</tbody></table></div>' +
+      '    </div>' +
+      '  </main>' +
+      '</div>';
+
+    document.getElementById('btn-sync').onclick = refreshDashboard;
+    document.getElementById('btn-logout').onclick = function () {
+      runGAS('apiLogout', STATE.token).finally(function () {
+        STATE.token = null;
+        STATE.user = null;
+        STATE.dashboard = null;
+        render();
+      });
+    };
+  }
+
+  loadBoot();
+</script>

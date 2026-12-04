@@ -1,0 +1,6 @@
+{
+  "name": "MRINAL MESS",
+  "description": "Premium Private Mess Management Platform powered by Google Sheets and Google Apps Script (BDT / ৳).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
