@@ -60,7 +60,7 @@ import {
   validateDatabaseBackupApi,
   voidAdjustmentApi,
 } from '../lib/api';
-import { APPS_SCRIPT_BUNDLE } from '../lib/appsScriptTemplate';
+import { copyToClipboard } from '../lib/clipboard';
 import { formatBDT, formatDhakaDateTime } from '../lib/formatters';
 import {
   DATABASE_SHEETS,
@@ -86,6 +86,7 @@ import {
 } from '../types/mess';
 import { AdminCashAndDailyOps } from './admin/AdminCashAndDailyOps';
 import { AdminVerificationCenter } from './admin/AdminVerificationCenter';
+import { AppsScriptBundlePanel } from './admin/AppsScriptBundlePanel';
 import { ConfirmDialog, type ConfirmDialogProps } from './ConfirmDialog';
 import { MonthlyClosingPanel } from './MonthlyClosingPanel';
 
@@ -139,6 +140,7 @@ function mapNavToAdminSection(nav?: NavSection): AdminSection {
     case 'admin_backup':
       return 'backup';
     case 'admin_health':
+    case 'admin_apps_script':
       return 'health';
     case 'admin_overview':
     default:
@@ -183,6 +185,9 @@ export function AdminPanel({
   useEffect(() => {
     if (externalSection && externalSection.startsWith('admin_')) {
       setSection(mapNavToAdminSection(externalSection));
+      if (externalSection === 'admin_apps_script') {
+        setHealthTab('apps_script');
+      }
     }
   }, [externalSection]);
 
@@ -287,10 +292,6 @@ export function AdminPanel({
 
   // Log filters
   const [logFilter, setLogFilter] = useState('');
-
-  // Apps Script viewer
-  const [activeGasFile, setActiveGasFile] = useState(APPS_SCRIPT_BUNDLE[0].filename);
-  const [copiedGas, setCopiedGas] = useState(false);
 
   const [confirmState, setConfirmState] = useState<{
     open: boolean;
@@ -479,7 +480,7 @@ export function AdminPanel({
       `Temporary Password: ${credentialConfirmation.temporaryPassword}`,
       'Note: You will be required to change this password on first login.',
     ].join('\n');
-    await navigator.clipboard.writeText(text).catch(() => undefined);
+    await copyToClipboard(text);
     setCopiedCredentials(true);
     setTimeout(() => setCopiedCredentials(false), 2000);
   };
@@ -492,7 +493,7 @@ export function AdminPanel({
       `Reset Code: ${issuedResetCode.resetCode}`,
       `Expires: ${formatDhakaDateTime(issuedResetCode.expiresAt)}`,
     ].join('\n');
-    await navigator.clipboard.writeText(text).catch(() => undefined);
+    await copyToClipboard(text);
     setCopiedResetCode(true);
     setTimeout(() => setCopiedResetCode(false), 2000);
   };
@@ -1244,9 +1245,6 @@ export function AdminPanel({
         .includes(q)
     );
   }, [activityLogs, logFilter]);
-
-  const activeGasEntry =
-    APPS_SCRIPT_BUNDLE.find((f) => f.filename === activeGasFile) || APPS_SCRIPT_BUNDLE[0];
 
   const latestCashRec = dashboard.cashReconciliations?.[0] || null;
   const latestDailyClose = dashboard.dailyClosings?.[0] || null;
@@ -2667,12 +2665,14 @@ export function AdminPanel({
 
             {financialTab === 'cash_reconciliation' ? (
               <AdminCashAndDailyOps
+                key="cash_reconciliation"
                 dashboard={dashboard}
                 mode="cash_reconciliation"
                 onRefresh={onRefresh}
               />
             ) : financialTab === 'daily_closing' ? (
               <AdminCashAndDailyOps
+                key="daily_closing"
                 dashboard={dashboard}
                 mode="daily_closing"
                 onRefresh={onRefresh}
@@ -3942,116 +3942,8 @@ export function AdminPanel({
                 )}
               </div>
             ) : (
-              /* Standalone Google Apps Script Deployment Guide */
-              <div className="space-y-6">
-                <div>
-                  <h2 className="font-display text-lg font-bold text-[#0B1324] dark:text-slate-100">
-                    Standalone Google Apps Script Deployment &amp; Maintenance Guide
-                  </h2>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Deploy these files at script.google.com to run THE MESS (MEAL 2027)
-                    monthly email automation natively as a Google Apps Script Web App.
-                  </p>
-                </div>
-
-                <div className="space-y-2 rounded-xl border border-slate-200 bg-[#F7F7F5] p-4 text-xs text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
-                  <div className="font-semibold text-[#0B1324] dark:text-slate-100">
-                    Deployment &amp; Testing Checklist
-                  </div>
-                  <ol className="list-decimal space-y-1 pl-4">
-                    <li>
-                      Open <span className="font-mono">script.google.com</span> and create a project
-                      named <span className="font-mono">THE MESS — MEAL 2027</span>.
-                    </li>
-                    <li>
-                      Copy each <span className="font-mono">.gs</span> and{' '}
-                      <span className="font-mono">.html</span> file below into matching project
-                      files.
-                    </li>
-                    <li>
-                      Run <span className="font-mono">ensureMasterSpreadsheet_()</span> once and run{' '}
-                      <span className="font-mono">installMonthlyAutoCloseTrigger()</span> to enable
-                      automated monthly closing and private email dispatch.
-                    </li>
-                    <li>
-                      Run <span className="font-mono">runMeal2027StatementSelfTests_()</span> to
-                      verify individual statement math and privacy isolation assertions.
-                    </li>
-                  </ol>
-                </div>
-
-                <div className="flex flex-wrap gap-1.5">
-                  {APPS_SCRIPT_BUNDLE.map((file) => (
-                    <button
-                      key={file.filename}
-                      type="button"
-                      onClick={() => setActiveGasFile(file.filename)}
-                      className={`h-8 rounded-md px-2.5 font-mono text-[11px] font-medium ${
-                        activeGasFile === file.filename
-                          ? 'bg-[#0B1324] text-white dark:bg-[#0F766E]'
-                          : 'border border-slate-200 bg-white text-slate-600 hover:text-[#0B1324] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
-                      }`}
-                    >
-                      {file.filename}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800">
-                  <div className="flex items-center justify-between border-b border-slate-200 bg-[#F7F7F5] px-4 py-2.5 text-xs dark:border-slate-800 dark:bg-slate-900">
-                    <div>
-                      <span className="font-mono font-bold text-[#0B1324] dark:text-slate-100">
-                        {activeGasEntry.filename}
-                      </span>
-                      <span className="ml-2 text-slate-500 dark:text-slate-400">
-                        {activeGasEntry.description}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await navigator.clipboard
-                            .writeText(activeGasEntry.content)
-                            .catch(() => undefined);
-                          setCopiedGas(true);
-                          setTimeout(() => setCopiedGas(false), 1600);
-                        }}
-                        className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 text-[11px] font-semibold text-[#0B1324] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-                      >
-                        {copiedGas ? (
-                          <Check className="h-3 w-3 text-[#0F766E]" />
-                        ) : (
-                          <Copy className="h-3 w-3" />
-                        )}
-                        Copy
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const blob = new Blob([activeGasEntry.content], {
-                            type: 'text/plain;charset=utf-8',
-                          });
-                          const url = URL.createObjectURL(blob);
-                          const a = document.createElement('a');
-                          a.href = url;
-                          a.download = activeGasEntry.filename;
-                          document.body.appendChild(a);
-                          a.click();
-                          document.body.removeChild(a);
-                          URL.revokeObjectURL(url);
-                        }}
-                        className="inline-flex h-8 items-center gap-1 rounded-md bg-[#0B1324] px-2.5 text-[11px] font-semibold text-white dark:bg-[#0F766E]"
-                      >
-                        <Download className="h-3 w-3" /> Download
-                      </button>
-                    </div>
-                  </div>
-                  <pre className="max-h-96 overflow-auto bg-[#0B1324] p-4 font-mono text-[11px] leading-relaxed text-slate-200">
-                    {activeGasEntry.content}
-                  </pre>
-                </div>
-              </div>
+              /* Standalone Google Apps Script One-Click Copy & Deploy Center */
+              <AppsScriptBundlePanel />
             )}
           </div>
         )}

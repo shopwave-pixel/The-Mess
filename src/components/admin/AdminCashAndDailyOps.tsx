@@ -32,20 +32,30 @@ export function AdminCashAndDailyOps({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
+  const fallbackCash = Number.isFinite(Number(dashboard?.kpis?.remainingCash))
+    ? Number(dashboard.kpis.remainingCash)
+    : 0;
+  const fallbackDeposits = Number.isFinite(Number(dashboard?.kpis?.totalDeposits))
+    ? Number(dashboard.kpis.totalDeposits)
+    : 0;
+  const fallbackExpenses = Number.isFinite(Number(dashboard?.kpis?.totalExpenses))
+    ? Number(dashboard.kpis.totalExpenses)
+    : 0;
+
   // Cash Reconciliation state
-  const [recordedCash, setRecordedCash] = useState(dashboard.kpis.remainingCash);
-  const [depositsUpToDate, setDepositsUpToDate] = useState(dashboard.kpis.totalDeposits);
-  const [expensesUpToDate, setExpensesUpToDate] = useState(dashboard.kpis.totalExpenses);
+  const [recordedCash, setRecordedCash] = useState<number>(fallbackCash);
+  const [depositsUpToDate, setDepositsUpToDate] = useState<number>(fallbackDeposits);
+  const [expensesUpToDate, setExpensesUpToDate] = useState<number>(fallbackExpenses);
   const [physicalCashInput, setPhysicalCashInput] = useState('');
   const [explanation, setExplanation] = useState('');
   const [cashHistory, setCashHistory] = useState<CashReconciliationEntry[]>(
-    dashboard.cashReconciliations || []
+    Array.isArray(dashboard.cashReconciliations) ? dashboard.cashReconciliations : []
   );
 
   // Daily Closing state
   const [dailyPreview, setDailyPreview] = useState<DailyClosingPreview | null>(null);
   const [dailyHistory, setDailyHistory] = useState<DailyClosingEntry[]>(
-    dashboard.dailyClosings || []
+    Array.isArray(dashboard.dailyClosings) ? dashboard.dailyClosings : []
   );
   const [dailyNotes, setDailyNotes] = useState('');
 
@@ -68,17 +78,33 @@ export function AdminCashAndDailyOps({
           dashboard.inspection.spreadsheetId,
           targetDate
         );
-        setRecordedCash(res.recordedCashUpToDate);
-        setDepositsUpToDate(res.totalDepositsUpToDate);
-        setExpensesUpToDate(res.totalExpensesUpToDate);
-        setCashHistory(res.history);
+        const nextRecorded = Number(res?.recordedCashUpToDate);
+        const nextDeposits = Number(res?.totalDepositsUpToDate);
+        const nextExpenses = Number(res?.totalExpensesUpToDate);
+        setRecordedCash(Number.isFinite(nextRecorded) ? nextRecorded : fallbackCash);
+        setDepositsUpToDate(Number.isFinite(nextDeposits) ? nextDeposits : fallbackDeposits);
+        setExpensesUpToDate(Number.isFinite(nextExpenses) ? nextExpenses : fallbackExpenses);
+        setCashHistory(
+          Array.isArray(res?.history)
+            ? res.history
+            : Array.isArray(dashboard.cashReconciliations)
+            ? dashboard.cashReconciliations
+            : []
+        );
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Unable to load cash reconciliation.');
       } finally {
         setLoading(false);
       }
     },
-    [dashboard.inspection.spreadsheetId, date]
+    [
+      dashboard.inspection.spreadsheetId,
+      dashboard.cashReconciliations,
+      date,
+      fallbackCash,
+      fallbackDeposits,
+      fallbackExpenses,
+    ]
   );
 
   const loadDailyClosings = useCallback(
@@ -87,15 +113,21 @@ export function AdminCashAndDailyOps({
       setError(null);
       try {
         const res = await fetchDailyClosingsApi(dashboard.inspection.spreadsheetId, targetDate);
-        setDailyPreview(res.preview);
-        setDailyHistory(res.history);
+        setDailyPreview(res?.preview ?? null);
+        setDailyHistory(
+          Array.isArray(res?.history)
+            ? res.history
+            : Array.isArray(dashboard.dailyClosings)
+            ? dashboard.dailyClosings
+            : []
+        );
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Unable to load daily closing summary.');
       } finally {
         setLoading(false);
       }
     },
-    [dashboard.inspection.spreadsheetId, date]
+    [dashboard.inspection.spreadsheetId, dashboard.dailyClosings, date]
   );
 
   useEffect(() => {
@@ -106,9 +138,10 @@ export function AdminCashAndDailyOps({
     }
   }, [mode, date, loadCashReconciliation, loadDailyClosings]);
 
+  const safeRecordedCash = Number.isFinite(Number(recordedCash)) ? Number(recordedCash) : 0;
   const parsedPhysical = Number(physicalCashInput);
   const hasPhysical = physicalCashInput.trim() !== '' && Number.isFinite(parsedPhysical);
-  const diff = hasPhysical ? Number((parsedPhysical - recordedCash).toFixed(2)) : 0;
+  const diff = hasPhysical ? Number((parsedPhysical - safeRecordedCash).toFixed(2)) : 0;
   const computedStatus =
     Math.abs(diff) < 0.01 ? 'MATCHED' : diff > 0 ? 'OVERAGE' : 'SHORTAGE';
 
@@ -133,7 +166,7 @@ export function AdminCashAndDailyOps({
         'Logs recorded ledger cash vs physical count without modifying any financial transaction rows.',
       details: [
         `Count Date: ${date}`,
-        `Recorded Ledger Cash: ${formatBDT(recordedCash)}`,
+        `Recorded Ledger Cash: ${formatBDT(safeRecordedCash)}`,
         `Physical Cash Counted: ${formatBDT(parsedPhysical)}`,
         `Variance: ${diff > 0 ? '+' : ''}${formatBDT(diff)} (${computedStatus})`,
       ],
@@ -261,7 +294,7 @@ export function AdminCashAndDailyOps({
               Recorded Team Cash
             </div>
             <div className="mt-1 font-mono text-lg font-bold text-[#0B1324] tabular-nums dark:text-slate-100">
-              {formatBDT(recordedCash)}
+              {formatBDT(safeRecordedCash)}
             </div>
           </div>
           <div className="rounded-xl border border-slate-200 bg-[#F7F7F5] p-4 dark:border-slate-800 dark:bg-slate-900">
@@ -299,7 +332,7 @@ export function AdminCashAndDailyOps({
               required
               value={physicalCashInput}
               onChange={(e) => setPhysicalCashInput(e.target.value)}
-              placeholder={recordedCash.toFixed(2)}
+              placeholder={safeRecordedCash.toFixed(2)}
               className="mt-1 h-10 w-full rounded-lg border border-slate-300 bg-white px-3 font-mono text-sm text-[#0B1324] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
             />
           </div>

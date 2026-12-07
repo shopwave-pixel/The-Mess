@@ -21,7 +21,8 @@ export type NavSection =
   | 'admin_closing'
   | 'admin_statements'
   | 'admin_backup'
-  | 'admin_health';
+  | 'admin_health'
+  | 'admin_apps_script';
 
 export type PermissionKey =
   | 'view_dashboard'

@@ -145,15 +145,15 @@ export function ReportsPanel({ dashboard, currentUser }: ReportsPanelProps) {
           c.month,
           c.monthLabel,
           c.status,
-          c.totalDeposits.toFixed(2),
-          c.totalExpenses.toFixed(2),
-          c.eligibleExpenses.toFixed(2),
-          c.excludedExpenses.toFixed(2),
+          (Number(c.totalDeposits) || 0).toFixed(2),
+          (Number(c.totalExpenses) || 0).toFixed(2),
+          (Number(c.eligibleExpenses) || 0).toFixed(2),
+          (Number(c.excludedExpenses) || 0).toFixed(2),
           c.totalLunch,
           c.totalDinner,
           c.totalMeals,
-          c.mealRate.toFixed(2),
-          c.remainingCash.toFixed(2),
+          (Number(c.mealRate) || 0).toFixed(2),
+          (Number(c.remainingCash) || 0).toFixed(2),
           c.activeMembersCount,
         ]),
       };
@@ -169,7 +169,7 @@ export function ReportsPanel({ dashboard, currentUser }: ReportsPanelProps) {
           d.paymentMethod || 'CASH',
           d.transactionRef || '',
           d.description,
-          d.amount.toFixed(2),
+          (Number(d.amount) || 0).toFixed(2),
         ]),
       };
     }
@@ -197,7 +197,7 @@ export function ReportsPanel({ dashboard, currentUser }: ReportsPanelProps) {
           e.paidByUsername,
           e.paymentMethod || 'CASH',
           e.transactionRef || '',
-          e.amount.toFixed(2),
+          (Number(e.amount) || 0).toFixed(2),
           e.note,
         ]),
       };
@@ -210,7 +210,7 @@ export function ReportsPanel({ dashboard, currentUser }: ReportsPanelProps) {
           m.date,
           m.username,
           m.lunch,
-          (m.lunch * dashboard.kpis.mealRate).toFixed(2),
+          ((Number(m.lunch) || 0) * (Number(dashboard.kpis.mealRate) || 0)).toFixed(2),
         ]),
       };
     }
@@ -222,7 +222,7 @@ export function ReportsPanel({ dashboard, currentUser }: ReportsPanelProps) {
           m.date,
           m.username,
           m.dinner,
-          (m.dinner * dashboard.kpis.mealRate).toFixed(2),
+          ((Number(m.dinner) || 0) * (Number(dashboard.kpis.mealRate) || 0)).toFixed(2),
         ]),
       };
     }
@@ -245,15 +245,15 @@ export function ReportsPanel({ dashboard, currentUser }: ReportsPanelProps) {
       rows: dashboard.memberSummaries.map((m) => [
         m.username,
         m.role,
-        m.openingBalance.toFixed(2),
-        m.previousBalance.toFixed(2),
-        m.totalDeposit.toFixed(2),
+        (Number(m.openingBalance) || 0).toFixed(2),
+        (Number(m.previousBalance) || 0).toFixed(2),
+        (Number(m.totalDeposit) || 0).toFixed(2),
         m.lunchCount,
         m.dinnerCount,
         m.totalMeals,
-        m.mealCost.toFixed(2),
-        m.adjustments.toFixed(2),
-        m.balance.toFixed(2),
+        (Number(m.mealCost) || 0).toFixed(2),
+        (Number(m.adjustments) || 0).toFixed(2),
+        (Number(m.balance) || 0).toFixed(2),
         m.settlementStatus,
       ]),
     };

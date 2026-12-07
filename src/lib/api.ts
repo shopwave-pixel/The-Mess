@@ -95,7 +95,19 @@ async function apiRequest<T>(
     body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
   });
 
-  const payload = (await response.json().catch(() => ({}))) as {
+  const rawText = await response.text();
+  let parsedJson: Record<string, unknown> = {};
+  if (rawText) {
+    try {
+      parsedJson = JSON.parse(rawText) as Record<string, unknown>;
+    } catch {
+      if (response.ok) {
+        throw new ApiError('Unexpected non-JSON response from server.', response.status || 502);
+      }
+    }
+  }
+
+  const payload = parsedJson as {
     error?: string;
     retryAfterSec?: number;
     ownerSetupRequired?: boolean;

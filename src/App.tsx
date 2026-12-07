@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   Eye,
   EyeOff,
+  FileCode2,
   FileSpreadsheet,
   HardDriveDownload,
   KeyRound,
@@ -319,6 +320,7 @@ export default function App() {
           { id: 'admin_statements', label: 'Email Statements', icon: Mail },
           { id: 'admin_backup', label: 'Backup & Restore', icon: HardDriveDownload },
           { id: 'admin_health', label: 'System Health', icon: Activity },
+          { id: 'admin_apps_script', label: 'Apps Script Deploy', icon: FileCode2 },
         ]
       : [];
 
