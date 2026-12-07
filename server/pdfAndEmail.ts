@@ -1,4 +1,11 @@
 import PDFDocument from 'pdfkit';
+import {
+  handleLocalSheetsRequest,
+  localDownloadDriveFile,
+  localListDriveFiles,
+  localUploadDriveFile,
+  LOCAL_WORKSPACE_TOKEN,
+} from './localWorkbook.ts';
 import type {
   DepositEntry,
   DriveBackupFileInfo,
@@ -84,15 +91,15 @@ export async function generateReceiptPdfBuffer(
 ): Promise<Buffer> {
   return docToBuffer((doc) => {
     doc.rect(0, 0, doc.page.width, 96).fill('#0B1324');
-    doc.fillColor('#FFFFFF').font('Helvetica-Bold').fontSize(20).text('MRINAL MESS', 48, 30);
+    doc.fillColor('#FFFFFF').font('Helvetica-Bold').fontSize(20).text('THE MESS', 48, 28);
     doc
       .fillColor('#14B8A6')
       .font('Helvetica')
       .fontSize(10)
       .text(
         kind === 'DEPOSIT'
-          ? 'OFFICIAL TREASURY DEPOSIT RECEIPT'
-          : 'OFFICIAL MESS EXPENSE VOUCHER',
+          ? 'MEAL 2027 · OFFICIAL TREASURY DEPOSIT RECEIPT'
+          : 'MEAL 2027 · OFFICIAL MESS EXPENSE VOUCHER',
         48,
         56
       );
@@ -118,7 +125,7 @@ export async function generateReceiptPdfBuffer(
         .fillColor('#92400E')
         .font('Helvetica-Bold')
         .fontSize(10)
-        .text('PENDING MASTER ADMIN APPROVAL — NOT YET INCLUDED IN LEDGER TOTALS', 58, y + 9);
+        .text('PENDING ADMINISTRATOR APPROVAL — NOT YET INCLUDED IN LEDGER TOTALS', 58, y + 9);
       y += 38;
     } else if (entry.approvalStatus === 'REJECTED') {
       doc.rect(48, y, 499, 28).fill('#FEE2E2');
@@ -196,7 +203,7 @@ export async function generateReceiptPdfBuffer(
       .font('Helvetica')
       .fontSize(8.5)
       .text(
-        'Generated automatically from MRINAL MESS — MASTER DATABASE (Asia/Dhaka). Audit-preserved ledger record.',
+        'Generated automatically from THE MESS — MEAL 2027 (Asia/Dhaka). Audit-preserved ledger record.',
         48,
         y + 28
       );
@@ -216,8 +223,8 @@ export async function generateStatementPdfBuffer(
   return docToBuffer((doc) => {
     // Midnight navy header
     doc.rect(0, 0, doc.page.width, 108).fill('#0B1324');
-    doc.fillColor('#FFFFFF').font('Helvetica-Bold').fontSize(22).text(brandName, 48, 28);
-    doc.fillColor('#14B8A6').font('Helvetica').fontSize(10).text(tagline, 48, 56);
+    doc.fillColor('#FFFFFF').font('Helvetica-Bold').fontSize(22).text(brandName === 'MEAL 2027' ? 'THE MESS' : brandName, 48, 28);
+    doc.fillColor('#14B8A6').font('Helvetica').fontSize(10).text(`MEAL 2027 · ${tagline}`, 48, 56);
     doc
       .fillColor('#CBD5E1')
       .font('Helvetica')
@@ -326,7 +333,7 @@ export function buildStatementSubject(
 
 export function buildStatementPdfFilename(snap: MemberStatementSnapshot): string {
   const safePeriod = snap.monthLabel.replace(/\s+/g, '_');
-  return `MEAL_2027_${snap.username}_${safePeriod}.pdf`;
+  return `THE_MESS_MEAL_2027_${snap.username}_${safePeriod}.pdf`;
 }
 
 export function buildStatementHtmlEmail(
@@ -500,7 +507,18 @@ export async function uploadStatementPdfToDrive(
     month: 'long',
   });
 
-  const rootId = await ensureDriveFolder(googleToken, 'MEAL 2027');
+  if (googleToken === LOCAL_WORKSPACE_TOKEN) {
+    const uploaded = localUploadDriveFile({
+      name: `${snap.username}.pdf`,
+      mimeType: 'application/pdf',
+      folderPath: `THE MESS/Monthly Statements/${year}/${monthName}`,
+      buffer: pdfBuffer,
+      overwriteInFolder: true,
+    });
+    return uploaded.id;
+  }
+
+  const rootId = await ensureDriveFolder(googleToken, 'THE MESS');
   const statementsId = await ensureDriveFolder(googleToken, 'Monthly Statements', rootId);
   const yearId = await ensureDriveFolder(googleToken, year, statementsId);
   const monthId = await ensureDriveFolder(googleToken, monthName, yearId);
@@ -513,7 +531,7 @@ export async function uploadStatementPdfToDrive(
     )}&fields=files(id)`
   );
 
-  const boundary = `mrinal_mess_${Date.now().toString(16)}`;
+  const boundary = `the_mess_${Date.now().toString(16)}`;
   const metadata = JSON.stringify({
     name: fileName,
     mimeType: 'application/pdf',
@@ -568,6 +586,11 @@ export async function sendStatementViaGmail(
   const email = (snap.email || '').trim();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     throw new Error(`Invalid or missing email address for ${snap.username}.`);
+  }
+  if (googleToken === LOCAL_WORKSPACE_TOKEN) {
+    throw new Error(
+      'Live email dispatch runs through Google Apps Script MailApp when deployed as a Web App. Your statement PDF has been archived locally.'
+    );
   }
 
   const subject = buildStatementSubject(snap, brandName);
@@ -669,10 +692,20 @@ export async function uploadReceiptImageToDrive(
   const safeBase = (input.fileName || 'receipt').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 40);
   const finalName = `${input.kind}_${Date.now()}_${safeBase}.${ext}`;
 
-  const rootId = await ensureDriveFolder(googleToken, 'MEAL 2027');
+  if (googleToken === LOCAL_WORKSPACE_TOKEN) {
+    const uploaded = localUploadDriveFile({
+      name: finalName,
+      mimeType: detectedMime,
+      folderPath: 'THE MESS/Payment Receipts',
+      buffer: buf,
+    });
+    return { fileId: uploaded.id, webViewLink: uploaded.webViewLink };
+  }
+
+  const rootId = await ensureDriveFolder(googleToken, 'THE MESS');
   const receiptsId = await ensureDriveFolder(googleToken, 'Payment Receipts', rootId);
 
-  const boundary = `mrinal_receipt_${Date.now().toString(16)}`;
+  const boundary = `the_mess_receipt_${Date.now().toString(16)}`;
   const metadata = JSON.stringify({
     name: finalName,
     mimeType: detectedMime,
@@ -705,6 +738,9 @@ export async function downloadDriveFileBinary(
   googleToken: string,
   fileId: string
 ): Promise<{ buffer: Buffer; mimeType: string; name: string }> {
+  if (googleToken === LOCAL_WORKSPACE_TOKEN) {
+    return localDownloadDriveFile(fileId);
+  }
   const meta = await driveFetch<{ id: string; name?: string; mimeType?: string }>(
     googleToken,
     `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=id,name,mimeType`
@@ -731,11 +767,27 @@ export async function uploadBackupJsonToDrive(
   payload: unknown,
   fileName: string
 ): Promise<DriveBackupFileInfo> {
-  const rootId = await ensureDriveFolder(googleToken, 'MEAL 2027');
+  const jsonBuffer = Buffer.from(JSON.stringify(payload, null, 2), 'utf8');
+  if (googleToken === LOCAL_WORKSPACE_TOKEN) {
+    const uploaded = localUploadDriveFile({
+      name: fileName,
+      mimeType: 'application/json',
+      folderPath: 'THE MESS/Database Backups',
+      buffer: jsonBuffer,
+    });
+    return {
+      fileId: uploaded.id,
+      name: uploaded.name,
+      createdTime: uploaded.createdTime,
+      sizeBytes: uploaded.sizeBytes,
+      webViewLink: uploaded.webViewLink,
+    };
+  }
+
+  const rootId = await ensureDriveFolder(googleToken, 'THE MESS');
   const backupsId = await ensureDriveFolder(googleToken, 'Database Backups', rootId);
 
-  const jsonBuffer = Buffer.from(JSON.stringify(payload, null, 2), 'utf8');
-  const boundary = `mrinal_bkp_${Date.now().toString(16)}`;
+  const boundary = `the_mess_bkp_${Date.now().toString(16)}`;
   const metadata = JSON.stringify({
     name: fileName,
     mimeType: 'application/json',
@@ -775,10 +827,13 @@ export async function uploadBackupJsonToDrive(
 }
 
 export async function listDriveBackups(googleToken: string): Promise<DriveBackupFileInfo[]> {
+  if (googleToken === LOCAL_WORKSPACE_TOKEN) {
+    return localListDriveFiles('THE MESS/Database Backups', 'application/json');
+  }
   const rootSearch = await driveFetch<{ files?: Array<{ id: string }> }>(
     googleToken,
     `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(
-      `mimeType = 'application/vnd.google-apps.folder' and name = 'MEAL 2027' and trashed = false`
+      `mimeType = 'application/vnd.google-apps.folder' and name = 'THE MESS' and trashed = false`
     )}&fields=files(id)`
   );
   const rootId = rootSearch.files?.[0]?.id;
@@ -1016,28 +1071,43 @@ export async function exportReportToNewGoogleSheet(
   const title = `${input.brandName} — Report Export (${input.rangeLabel})`;
   const tabNames = ['Overview', 'Member_Summary', 'Deposits', 'Expenses', 'Meals', 'Month_Comparison'];
 
-  const createRes = await fetch('https://sheets.googleapis.com/v4/spreadsheets', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${googleToken}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      properties: { title, locale: 'en_US', timeZone: 'Asia/Dhaka' },
-      sheets: tabNames.map((t) => ({
-        properties: { title: t, gridProperties: { frozenRowCount: 1 } },
-      })),
-    }),
-  });
-  const createText = await createRes.text();
-  const created = createText ? JSON.parse(createText) : {};
-  if (!createRes.ok || !created.spreadsheetId) {
-    throw new Error(created?.error?.message || `Failed to create Google Sheet (${createRes.status})`);
+  let spreadsheetId = '';
+  let spreadsheetUrl = '';
+  if (googleToken === LOCAL_WORKSPACE_TOKEN) {
+    const created = await handleLocalSheetsRequest<{ spreadsheetId: string; spreadsheetUrl?: string }>('', {
+      method: 'POST',
+      body: JSON.stringify({
+        properties: { title, locale: 'en_US', timeZone: 'Asia/Dhaka' },
+        sheets: tabNames.map((t) => ({
+          properties: { title: t, gridProperties: { frozenRowCount: 1 } },
+        })),
+      }),
+    });
+    spreadsheetId = created.spreadsheetId;
+    spreadsheetUrl = created.spreadsheetUrl || `/api/mess/reports/export/pdf?month=${encodeURIComponent(input.rangeLabel)}`;
+  } else {
+    const createRes = await fetch('https://sheets.googleapis.com/v4/spreadsheets', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${googleToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        properties: { title, locale: 'en_US', timeZone: 'Asia/Dhaka' },
+        sheets: tabNames.map((t) => ({
+          properties: { title: t, gridProperties: { frozenRowCount: 1 } },
+        })),
+      }),
+    });
+    const createText = await createRes.text();
+    const created = createText ? JSON.parse(createText) : {};
+    if (!createRes.ok || !created.spreadsheetId) {
+      throw new Error(created?.error?.message || `Failed to create Google Sheet (${createRes.status})`);
+    }
+    spreadsheetId = String(created.spreadsheetId);
+    spreadsheetUrl =
+      String(created.spreadsheetUrl || '') || `https://docs.google.com/spreadsheets/d/${spreadsheetId}`;
   }
-
-  const spreadsheetId = String(created.spreadsheetId);
-  const spreadsheetUrl =
-    String(created.spreadsheetUrl || '') || `https://docs.google.com/spreadsheets/d/${spreadsheetId}`;
 
   const scopedMembers = input.includeAllMembers
     ? input.memberSummaries
@@ -1170,14 +1240,21 @@ export async function exportReportToNewGoogleSheet(
     },
   ];
 
-  await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values:batchUpdate`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${googleToken}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({ valueInputOption: 'RAW', data }),
-  });
+  if (googleToken === LOCAL_WORKSPACE_TOKEN) {
+    await handleLocalSheetsRequest(`/${encodeURIComponent(spreadsheetId)}/values:batchUpdate`, {
+      method: 'POST',
+      body: JSON.stringify({ valueInputOption: 'RAW', data }),
+    });
+  } else {
+    await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values:batchUpdate`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${googleToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ valueInputOption: 'RAW', data }),
+    });
+  }
 
   return { spreadsheetId, spreadsheetUrl, title };
 }

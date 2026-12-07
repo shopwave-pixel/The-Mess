@@ -1,4 +1,3 @@
-import { getGoogleAccessToken } from './googleAuth';
 import type {
   ActivityLogEntry,
   AuthSessionUser,
@@ -28,7 +27,7 @@ import type {
   WorkspacePublicStatus,
 } from '../types/mess';
 
-// Non-secret runtime session identifier for remembering newly created DB within server memory
+// Non-secret runtime session identifier for workspace client tracking
 const RUNTIME_CLIENT_KEY =
   typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
     ? crypto.randomUUID()
@@ -75,7 +74,6 @@ async function apiRequest<T>(
   options: {
     method?: string;
     body?: unknown;
-    requireGoogle?: boolean;
     requireMessSession?: boolean;
   } = {}
 ): Promise<T> {
@@ -83,17 +81,6 @@ async function apiRequest<T>(
     'Content-Type': 'application/json',
     'X-Client-Key': RUNTIME_CLIENT_KEY,
   };
-
-  const gToken = getGoogleAccessToken();
-  if (options.requireGoogle === true) {
-    if (!gToken) {
-      throw new ApiError('Google Workspace authorization is missing or expired. Sign in again.', 401);
-    }
-    headers['Authorization'] = `Bearer ${gToken}`;
-  } else if (gToken) {
-    // Attach owner token if available in memory without requiring Google OAuth for member sessions
-    headers['Authorization'] = `Bearer ${gToken}`;
-  }
 
   if (options.requireMessSession) {
     if (!messSessionToken) {
@@ -126,10 +113,9 @@ async function apiRequest<T>(
   return payload as T;
 }
 
-// 1. Workspace Readiness & Spreadsheet Provisioning
+// 1. Workspace Readiness & First-Time Setup Wizard Provisioning
 export async function fetchWorkspaceStatusApi(): Promise<WorkspacePublicStatus> {
   return apiRequest('/api/sheets/workspace-status', {
-    requireGoogle: false,
     requireMessSession: false,
   });
 }
@@ -138,23 +124,25 @@ export async function disconnectOwnerWorkspaceApi(): Promise<{ ok: boolean }> {
   return apiRequest('/api/sheets/disconnect-owner', {
     method: 'POST',
     body: {},
-    requireGoogle: false,
     requireMessSession: true,
   });
 }
 
 export async function getSessionDatabaseApi(): Promise<{ spreadsheetId: string }> {
   return apiRequest('/api/sheets/session-db', {
-    requireGoogle: true,
-    requireMessSession: false,
+    requireMessSession: true,
   });
 }
 
-export async function createMasterDatabaseApi(): Promise<{ inspection: SpreadsheetInspection }> {
-  return apiRequest('/api/sheets/create-master-db', {
+export async function createSetupDatabaseApi(): Promise<{
+  ok: boolean;
+  alreadyExists?: boolean;
+  message?: string;
+  inspection: SpreadsheetInspection;
+}> {
+  return apiRequest('/api/setup/create-database', {
     method: 'POST',
     body: {},
-    requireGoogle: true,
   });
 }
 
@@ -165,28 +153,34 @@ export async function inspectSpreadsheetApi(
   return apiRequest('/api/sheets/inspect', {
     method: 'POST',
     body: { spreadsheetUrlOrId, ensureSchema },
-    requireGoogle: true,
+    requireMessSession: true,
   });
 }
 
-// 2. Authentication & Session (Login ID + Password, Member-First)
-export async function setupAdminAccountApi(
-  spreadsheetId: string,
-  adminPassword: string,
-  fullName: string,
-  loginId?: string,
+// 2. Authentication & Session (Login ID + Password Only)
+export async function setupAdminAccountApi(payload: {
+  spreadsheetId?: string;
+  adminDisplayName: string;
+  loginId: string;
+  password: string;
+  confirmPassword: string;
   openingBalances?: Array<{
     username: string;
     amount: number;
     direction: 'RECEIVABLE' | 'PAYABLE';
     openingDate?: string;
     description?: string;
-  }>
-): Promise<{ token: string; user: AuthSessionUser; inspection: SpreadsheetInspection }> {
+  }>;
+}): Promise<{
+  ok: boolean;
+  adminDisplayName: string;
+  loginId: string;
+  mustChangePassword: boolean;
+  inspection: SpreadsheetInspection;
+}> {
   return apiRequest('/api/auth/setup-admin', {
     method: 'POST',
-    body: { spreadsheetId, adminPassword, fullName, loginId, openingBalances },
-    requireGoogle: true,
+    body: payload,
   });
 }
 
@@ -198,7 +192,6 @@ export async function loginMessUserApi(
   return apiRequest('/api/auth/login', {
     method: 'POST',
     body: { spreadsheetId: spreadsheetId || undefined, loginId, password },
-    requireGoogle: false,
   });
 }
 
@@ -211,7 +204,6 @@ export async function resetPasswordWithCodeApi(
   return apiRequest('/api/auth/reset-password', {
     method: 'POST',
     body: { spreadsheetId: spreadsheetId || undefined, loginId, resetCode, newPassword },
-    requireGoogle: false,
   });
 }
 
@@ -219,7 +211,6 @@ export async function logoutMessUserApi(spreadsheetId?: string): Promise<void> {
   await apiRequest('/api/auth/logout', {
     method: 'POST',
     body: { spreadsheetId: spreadsheetId || undefined },
-    requireGoogle: false,
     requireMessSession: false,
   }).catch(() => undefined);
   setMessSessionToken(null);
@@ -228,16 +219,24 @@ export async function logoutMessUserApi(spreadsheetId?: string): Promise<void> {
 export async function changeOwnPasswordApi(
   spreadsheetId: string,
   currentPassword: string,
-  newPassword: string
-): Promise<{ ok: boolean; token?: string; expiresAt?: number }> {
-  const res = await apiRequest<{ ok: boolean; token?: string; expiresAt?: number }>(
-    '/api/auth/change-password',
-    {
-      method: 'POST',
-      body: { spreadsheetId, currentPassword, newPassword },
-      requireMessSession: true,
-    }
-  );
+  newPassword: string,
+  confirmPassword?: string
+): Promise<{ ok: boolean; token?: string; expiresAt?: number; mustChangePassword?: boolean }> {
+  const res = await apiRequest<{
+    ok: boolean;
+    token?: string;
+    expiresAt?: number;
+    mustChangePassword?: boolean;
+  }>('/api/auth/change-password', {
+    method: 'POST',
+    body: {
+      spreadsheetId,
+      currentPassword,
+      newPassword,
+      confirmPassword: confirmPassword !== undefined ? confirmPassword : newPassword,
+    },
+    requireMessSession: true,
+  });
   if (res.token) {
     setMessSessionToken(res.token);
   }
@@ -297,8 +296,6 @@ export async function fetchAttachmentObjectUrlApi(
     'X-Mess-Session': messSessionToken,
     'X-Client-Key': RUNTIME_CLIENT_KEY,
   };
-  const gToken = getGoogleAccessToken();
-  if (gToken) headers['Authorization'] = `Bearer ${gToken}`;
 
   const response = await fetch(
     `/api/mess/attachments/${encodeURIComponent(fileId)}?${qs.toString()}`,
@@ -493,7 +490,7 @@ export async function updateMealScheduleApi(payload: {
   });
 }
 
-// 7. Master Admin Control Center & Member Lifecycle
+// 7. Administrator Control Center & Member Lifecycle
 export async function fetchAdminConsoleApi(spreadsheetId: string): Promise<{
   members: MemberProfile[];
   users: PublicUserAccount[];
@@ -549,6 +546,8 @@ export async function createMemberAccountApi(payload: {
   phone?: string;
   email?: string;
   roomOrUnit?: string;
+  joinDate?: string;
+  accountStatus?: 'ACTIVE' | 'INACTIVE';
   loginId?: string;
   passwordMode: 'auto' | 'custom';
   customPassword?: string;
@@ -717,8 +716,6 @@ async function downloadAuthenticatedPdf(url: string, fallbackFilename: string): 
     'X-Mess-Session': messSessionToken,
     'X-Client-Key': RUNTIME_CLIENT_KEY,
   };
-  const gToken = getGoogleAccessToken();
-  if (gToken) headers['Authorization'] = `Bearer ${gToken}`;
 
   const response = await fetch(url, { headers });
   if (!response.ok) {
@@ -749,7 +746,7 @@ export async function downloadTransactionReceiptPdfApi(
   if (spreadsheetId) qs.set('spreadsheetId', spreadsheetId);
   await downloadAuthenticatedPdf(
     `/api/mess/receipt/${kind}/${encodeURIComponent(id)}?${qs.toString()}`,
-    `MRINAL_MESS_${kind}_${id}.pdf`
+    `THE_MESS_${kind}_${id}.pdf`
   );
 }
 
@@ -778,7 +775,7 @@ export async function downloadLedgerReportPdfApi(
   if (toDate) qs.set('toDate', toDate);
   await downloadAuthenticatedPdf(
     `/api/mess/reports/export/pdf?${qs.toString()}`,
-    `MRINAL_MESS_REPORT_${fromDate || month || 'ALL'}.pdf`
+    `THE_MESS_REPORT_${fromDate || month || 'ALL'}.pdf`
   );
 }
 
@@ -1103,7 +1100,7 @@ export async function restoreDatabaseBackupApi(
   });
 }
 
-// 14. Master Admin System Health & Quotas
+// 14. Administrator System Health & Quotas
 export async function fetchSystemHealthApi(
   spreadsheetId: string
 ): Promise<{ health: SystemHealthSummary; driveBackups: DriveBackupFileInfo[] }> {

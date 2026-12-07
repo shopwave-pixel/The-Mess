@@ -148,7 +148,7 @@ export function MembersPanel({
     [dashboard.memberSummaries, currentUser.username]
   );
 
-  const isMaster = currentUser.role === 'MASTER_ADMIN' && currentUser.username === 'MRINAL';
+  const isMaster = currentUser.role === 'MASTER_ADMIN';
   const isMemberActive = !myMemberProfile || myMemberProfile.lifecycleState === 'ACTIVE';
 
   const recordOptions = useMemo(() => {
@@ -196,8 +196,8 @@ export function MembersPanel({
       setError('New passwords do not match.');
       return;
     }
-    if (newPwd.length < 8) {
-      setError('New password must be at least 8 characters with upper, lower, and a number.');
+    if (newPwd.length < 10) {
+      setError('New password must be at least 10 characters with upper, lower, and a number.');
       return;
     }
     setConfirmOpen(true);
@@ -206,7 +206,7 @@ export function MembersPanel({
   const executeChange = async () => {
     setBusy(true);
     try {
-      await changeOwnPasswordApi(dashboard.inspection.spreadsheetId, currentPwd, newPwd);
+      await changeOwnPasswordApi(dashboard.inspection.spreadsheetId, currentPwd, newPwd, confirmPwd);
       setCurrentPwd('');
       setNewPwd('');
       setConfirmPwd('');
@@ -296,7 +296,7 @@ export function MembersPanel({
       setDisputeFileId('');
       setDisputeUrl('');
       setDisputeFileName('');
-      setDisputeNotice(`Dispute ${res.dispute.disputeId} submitted to Master Admin MRINAL.`);
+      setDisputeNotice(`Dispute ${res.dispute.disputeId} submitted to Administrator.`);
       await loadDisputes();
       if (onRefresh) await onRefresh();
     } catch (err) {
@@ -376,7 +376,7 @@ export function MembersPanel({
                 Installable App Shell (PWA)
               </div>
               <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                Install MRINAL MESS to your home screen or desktop dock when supported by your browser.
+                Install THE MESS (MEAL 2027) to your home screen or desktop dock when supported by your browser.
               </p>
               <div className="mt-3">
                 <PWAInstallButton compact />
@@ -474,7 +474,7 @@ export function MembersPanel({
                   value={newPwd}
                   onChange={(e) => setNewPwd(e.target.value)}
                   required
-                  placeholder="Min 8 chars, mixed case + num"
+                  placeholder="Min 10 chars, mixed case + num"
                   className="mt-1 h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-xs text-[#0B1324] focus:border-[#0F766E] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                 />
               </div>
@@ -641,7 +641,7 @@ export function MembersPanel({
                   </div>
                   <div className="text-right font-mono text-[11px]">
                     <div className="font-semibold text-[#0B1324] dark:text-slate-100">
-                      {member.role === 'MASTER_ADMIN' ? 'MASTER ADMIN' : 'MEMBER'}
+                      {member.role === 'MASTER_ADMIN' ? 'Member (Admin) · Administrator' : 'MEMBER'}
                     </div>
                     <div
                       className={

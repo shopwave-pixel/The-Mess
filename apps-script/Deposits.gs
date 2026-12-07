@@ -1,5 +1,5 @@
 /**
- * MRINAL MESS — Deposits.gs
+ * THE MESS — MEAL 2027 · Deposits.gs
  * Normalized DEPOSITS sheet CRUD (19 columns) with payment verification,
  * Drive receipt upload, configurable approval workflow, duplicate prevention, and VOID-only cancellation.
  */
@@ -154,7 +154,7 @@ function apiAddDeposit(token, payload) {
     );
 
     if (approvalStatus === 'PENDING') {
-      createNotificationGAS_('MRINAL', 'FINANCIAL', 'Deposit Pending Approval', uname + ' submitted ' + formatBDT_(amount) + ' (' + paymentMethod + ') on ' + date + ' for verification.', sess.username);
+      notifyAdminsGAS_('FINANCIAL', 'Deposit Pending Approval', uname + ' submitted ' + formatBDT_(amount) + ' (' + paymentMethod + ') on ' + date + ' for verification.', sess.username);
     } else {
       createNotificationGAS_(uname, 'FINANCIAL', 'Deposit Approved & Recorded', formatBDT_(amount) + ' deposit recorded for ' + uname + ' (' + date + ').', sess.username);
     }
@@ -235,8 +235,8 @@ function apiEditDeposit(token, id, payload) {
 
 function apiReviewDeposit(token, id, decision, note) {
   var sess = requireSession_(token);
-  if (sess.role !== 'MASTER_ADMIN' || sess.username !== 'MRINAL') {
-    throw new Error('Only Master Admin (MRINAL) can approve or reject deposits.');
+  if (sess.role !== 'MASTER_ADMIN') {
+    throw new Error('Only the Administrator can approve or reject deposits.');
   }
   var status = String(decision || '').trim().toUpperCase();
   if (status !== 'APPROVED' && status !== 'REJECTED') {
@@ -256,7 +256,7 @@ function apiReviewDeposit(token, id, decision, note) {
     var now = new Date().toISOString();
     getSpreadsheet_().getSheetByName(SHEET_NAMES.DEPOSITS).getRange(cur.rowNumber, 10, 1, 10).setValues([[
       sess.username, now, cur.paymentMethod, cur.transactionRef, cur.receiptFileId, cur.receiptUrl,
-      status, sess.username, now, cleanNote || (status === 'APPROVED' ? 'Verified by Master Admin' : 'Rejected by Master Admin')
+      status, sess.username, now, cleanNote || (status === 'APPROVED' ? 'Verified by Administrator' : 'Rejected by Administrator')
     ]]);
 
     appendActivityLog_(

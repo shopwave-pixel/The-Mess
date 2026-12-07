@@ -66,7 +66,7 @@ export function ReportsPanel({ dashboard, currentUser }: ReportsPanelProps) {
     }
   }, [comparisonRows, compareMonthA, compareMonthB]);
 
-  const isMaster = currentUser.role === 'MASTER_ADMIN' && currentUser.username === 'MRINAL';
+  const isMaster = currentUser.role === 'MASTER_ADMIN';
   const canExport = isMaster || currentUser.permissions.export_reports;
 
   const excludedSet = new Set(dashboard.inspection.settings.excludedExpenseCategories || []);
@@ -125,7 +125,7 @@ export function ReportsPanel({ dashboard, currentUser }: ReportsPanelProps) {
         : dashboard.selectedMonth;
     if (activeReport === 'comparison') {
       return {
-        baseName: `mrinal-mess-month-comparison-${period}`,
+        baseName: `the-mess-month-comparison-${period}`,
         headers: [
           'Month',
           'Label',
@@ -160,7 +160,7 @@ export function ReportsPanel({ dashboard, currentUser }: ReportsPanelProps) {
     }
     if (activeReport === 'deposits') {
       return {
-        baseName: `mrinal-mess-deposits-${period}`,
+        baseName: `the-mess-deposits-${period}`,
         headers: ['ID', 'Date', 'Member', 'Method', 'Reference', 'Description', 'Amount (BDT)'],
         rows: approvedDeposits.map((d) => [
           d.id,
@@ -175,7 +175,7 @@ export function ReportsPanel({ dashboard, currentUser }: ReportsPanelProps) {
     }
     if (activeReport === 'expenses') {
       return {
-        baseName: `mrinal-mess-expenses-${period}`,
+        baseName: `the-mess-expenses-${period}`,
         headers: [
           'ID',
           'Date',
@@ -204,7 +204,7 @@ export function ReportsPanel({ dashboard, currentUser }: ReportsPanelProps) {
     }
     if (activeReport === 'lunch') {
       return {
-        baseName: `mrinal-mess-lunch-report-${period}`,
+        baseName: `the-mess-lunch-report-${period}`,
         headers: ['Date', 'Member', 'Lunch Count', 'Estimated Cost (BDT)'],
         rows: rangedMeals.map((m) => [
           m.date,
@@ -216,7 +216,7 @@ export function ReportsPanel({ dashboard, currentUser }: ReportsPanelProps) {
     }
     if (activeReport === 'dinner') {
       return {
-        baseName: `mrinal-mess-dinner-report-${period}`,
+        baseName: `the-mess-dinner-report-${period}`,
         headers: ['Date', 'Member', 'Dinner Count', 'Estimated Cost (BDT)'],
         rows: rangedMeals.map((m) => [
           m.date,
@@ -227,7 +227,7 @@ export function ReportsPanel({ dashboard, currentUser }: ReportsPanelProps) {
       };
     }
     return {
-      baseName: `mrinal-mess-financial-summary-${period}`,
+      baseName: `the-mess-financial-summary-${period}`,
       headers: [
         'Member',
         'Role',

@@ -1,5 +1,5 @@
 /**
- * MRINAL MESS — Dashboard.gs
+ * THE MESS — MEAL 2027 · Dashboard.gs
  * Computes KPIs strictly from APPROVED deposits/expenses and ACTIVE adjustments,
  * tracks pendingSummary/pendingApprovalsCount, carry-forward balances with closed-month CORRECTIONs,
  * member activity logs, Lunch/Dinner counts, and Today's Meal Overview.
@@ -343,7 +343,7 @@ function apiGetDashboard(token, monthFilter) {
   var today = Utilities.formatDate(new Date(), 'Asia/Dhaka', 'yyyy-MM-dd');
   var todayMeals = meals.filter(function (m) { return m.date === today; });
   var todaySchedules = schedules.filter(function (s) { return s.date === today; });
-  var scopedDisputes = sess.username === 'MRINAL'
+  var scopedDisputes = sess.role === 'MASTER_ADMIN'
     ? disputes
     : disputes.filter(function (d) { return d.username === sess.username; });
 
@@ -391,8 +391,8 @@ function apiGetDashboard(token, monthFilter) {
 
 function apiAddAdjustment(token, payload) {
   var sess = requireSession_(token);
-  if (sess.role !== 'MASTER_ADMIN' || sess.username !== 'MRINAL') {
-    throw new Error('Only Master Admin (MRINAL) can post adjustments.');
+  if (sess.role !== 'MASTER_ADMIN') {
+    throw new Error('Only the Administrator can post adjustments.');
   }
   var idemKey = checkAndClaimIdempotencyGAS_(payload && payload.clientRequestId, 'ADJ');
   var month = String((payload && payload.month) || '').trim();
@@ -449,8 +449,8 @@ function apiAddAdjustment(token, payload) {
 
 function apiVoidAdjustment(token, id, reason) {
   var sess = requireSession_(token);
-  if (sess.role !== 'MASTER_ADMIN' || sess.username !== 'MRINAL') {
-    throw new Error('Only Master Admin (MRINAL) can void adjustments.');
+  if (sess.role !== 'MASTER_ADMIN') {
+    throw new Error('Only the Administrator can void adjustments.');
   }
   var cleanReason = String(reason || '').trim();
   if (cleanReason.length < 4) throw new Error('Void reason (4+ chars) is required.');

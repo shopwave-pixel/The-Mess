@@ -67,6 +67,7 @@ export interface SignedSessionPayload {
 
 const revokedJtis = new Map<string, number>();
 const userRevokedBefore = new Map<string, number>();
+const userLatestIssuedAt = new Map<string, number>();
 
 function pruneRevokedTokens() {
   const now = Date.now();
@@ -82,9 +83,13 @@ export function signSessionToken(
   role: UserRole,
   ttlMinutes: number
 ): { token: string; expiresAt: number } {
-  const now = Date.now();
+  const revokedCutoff = userRevokedBefore.get(username) || 0;
+  const latestIssued = userLatestIssuedAt.get(username) || 0;
+  const now = Math.max(Date.now(), revokedCutoff + 1, latestIssued + 1);
+  userLatestIssuedAt.set(username, now);
+
   const safeTtlMs = Math.max(5, Math.min(ttlMinutes || 480, 1440)) * 60 * 1000;
-  const expiresAt = now + safeTtlMs;
+  const expiresAt = Date.now() + safeTtlMs;
   const payload: SignedSessionPayload = {
     jti: crypto.randomUUID(),
     username,
@@ -160,7 +165,9 @@ export function revokeSessionToken(token: string | undefined): void {
 
 export function revokeAllUserSessions(username: string): void {
   if (username) {
-    userRevokedBefore.set(username, Date.now());
+    const latestIssued = userLatestIssuedAt.get(username) || 0;
+    const prevRevoked = userRevokedBefore.get(username) || 0;
+    userRevokedBefore.set(username, Math.max(Date.now(), latestIssued, prevRevoked));
   }
 }
 
@@ -222,8 +229,8 @@ export function clearLoginFailures(key: string): void {
 }
 
 export function validatePasswordStrength(password: string): string | null {
-  if (typeof password !== 'string' || password.length < 8) {
-    return 'Password must be at least 8 characters long.';
+  if (typeof password !== 'string' || password.length < 10) {
+    return 'Password must be at least 10 characters long.';
   }
   if (password.length > 128) {
     return 'Password must be 128 characters or fewer.';

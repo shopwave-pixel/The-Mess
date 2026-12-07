@@ -42,7 +42,7 @@ export function PWAInstallButton({ compact = false }: { compact?: boolean }) {
             <div className="w-full max-w-sm rounded-xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-[#0F172A]">
               <div className="flex items-center justify-between">
                 <h3 className="font-display text-base font-bold text-[#0B1324] dark:text-white">
-                  Install MRINAL MESS on iOS
+                  Install THE MESS on iOS
                 </h3>
                 <button
                   type="button"
@@ -55,7 +55,7 @@ export function PWAInstallButton({ compact = false }: { compact?: boolean }) {
               <ol className="mt-3 list-decimal space-y-1.5 pl-4 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
                 <li>Tap the <strong>Share</strong> icon in your Safari toolbar.</li>
                 <li>Scroll down and tap <strong>Add to Home Screen</strong>.</li>
-                <li>Tap <strong>Add</strong> to launch MRINAL MESS in standalone mode.</li>
+                <li>Tap <strong>Add</strong> to launch THE MESS (MEAL 2027) in standalone mode.</li>
               </ol>
               <button
                 type="button"

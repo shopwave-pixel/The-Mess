@@ -75,7 +75,7 @@ export function AdminVerificationCenter({
   const [recoveryRecordId, setRecoveryRecordId] = useState('');
   const [recoveryData, setRecoveryData] = useState<TransactionRecoveryTimeline | null>(null);
   const [recoveryLoading, setRecoveryLoading] = useState(false);
-  const [corrUsername, setCorrUsername] = useState(dashboard.members[0]?.username || 'MRINAL');
+  const [corrUsername, setCorrUsername] = useState(dashboard.members[0]?.username || '');
   const [corrMonth, setCorrMonth] = useState(
     dashboard.selectedMonth === 'ALL' ? dashboard.todayDate.slice(0, 7) : dashboard.selectedMonth
   );
@@ -166,7 +166,7 @@ export function AdminVerificationCenter({
         (typeof snap.username === 'string' && snap.username) ||
         (typeof snap.paidByUsername === 'string' && snap.paidByUsername) ||
         dashboard.members[0]?.username ||
-        'MRINAL';
+        '';
       const snapMonth =
         (typeof snap.month === 'string' && /^\d{4}-\d{2}$/.test(snap.month) && snap.month) ||
         (dashboard.selectedMonth === 'ALL'

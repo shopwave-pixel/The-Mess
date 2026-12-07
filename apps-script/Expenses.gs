@@ -1,5 +1,5 @@
 /**
- * MRINAL MESS — Expenses.gs
+ * THE MESS — MEAL 2027 · Expenses.gs
  * Normalized EXPENSES sheet CRUD (21 columns) with payment verification,
  * configurable approval workflow, duplicate prevention, and VOID-only cancellation.
  */
@@ -120,7 +120,7 @@ function apiAddExpense(token, payload) {
     );
 
     if (approvalStatus === 'PENDING') {
-      createNotificationGAS_('MRINAL', 'FINANCIAL', 'Expense Pending Approval', paidBy + ' submitted ' + category + ' (' + formatBDT_(amount) + ') on ' + date + ' for verification.', sess.username);
+      notifyAdminsGAS_('FINANCIAL', 'Expense Pending Approval', paidBy + ' submitted ' + category + ' (' + formatBDT_(amount) + ') on ' + date + ' for verification.', sess.username);
     } else {
       createNotificationGAS_('ALL', 'FINANCIAL', 'New Expense Approved', category + ': ' + desc + ' — ' + formatBDT_(amount) + ' (' + date + ').', sess.username);
     }
@@ -197,8 +197,8 @@ function apiEditExpense(token, id, payload) {
 
 function apiReviewExpense(token, id, decision, note) {
   var sess = requireSession_(token);
-  if (sess.role !== 'MASTER_ADMIN' || sess.username !== 'MRINAL') {
-    throw new Error('Only Master Admin (MRINAL) can approve or reject expenses.');
+  if (sess.role !== 'MASTER_ADMIN') {
+    throw new Error('Only the Administrator can approve or reject expenses.');
   }
   var status = String(decision || '').trim().toUpperCase();
   if (status !== 'APPROVED' && status !== 'REJECTED') {
@@ -218,7 +218,7 @@ function apiReviewExpense(token, id, decision, note) {
     var now = new Date().toISOString();
     getSpreadsheet_().getSheetByName(SHEET_NAMES.EXPENSES).getRange(cur.rowNumber, 12, 1, 10).setValues([[
       sess.username, now, cur.paymentMethod, cur.transactionRef, cur.receiptFileId, cur.receiptUrl,
-      status, sess.username, now, cleanNote || (status === 'APPROVED' ? 'Verified by Master Admin' : 'Rejected by Master Admin')
+      status, sess.username, now, cleanNote || (status === 'APPROVED' ? 'Verified by Administrator' : 'Rejected by Administrator')
     ]]);
 
     appendActivityLog_(

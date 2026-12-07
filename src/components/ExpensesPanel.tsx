@@ -65,7 +65,7 @@ function statusTagClass(status: TransactionStatus): string {
 
 export function ExpensesPanel({ dashboard, currentUser, onRefresh }: ExpensesPanelProps) {
   const isClosed = dashboard.selectedMonthClosed;
-  const isMaster = currentUser.role === 'MASTER_ADMIN' && currentUser.username === 'MRINAL';
+  const isMaster = currentUser.role === 'MASTER_ADMIN';
   const myProfile = dashboard.members.find((m) => m.username === currentUser.username);
   const isMemberActive = !myProfile || myProfile.lifecycleState === 'ACTIVE';
   const canAdd = !isClosed && isMemberActive && (isMaster || currentUser.permissions.add_expenses);
@@ -82,7 +82,7 @@ export function ExpensesPanel({ dashboard, currentUser, onRefresh }: ExpensesPan
   const [category, setCategory] = useState<string>('Bazar');
   const [description, setDescription] = useState('');
   const [paidByUsername, setPaidByUsername] = useState(
-    dashboard.members[0]?.username || 'MRINAL'
+    dashboard.members[0]?.username || currentUser.username
   );
   const [amount, setAmount] = useState('');
   const [note, setNote] = useState('');
@@ -172,7 +172,7 @@ export function ExpensesPanel({ dashboard, currentUser, onRefresh }: ExpensesPan
     setDate(dashboard.todayDate);
     setCategory('Bazar');
     setDescription('');
-    setPaidByUsername(dashboard.members[0]?.username || 'MRINAL');
+    setPaidByUsername(dashboard.members[0]?.username || currentUser.username);
     setAmount('');
     setNote('');
     setPaymentMethod('CASH');
@@ -274,7 +274,7 @@ export function ExpensesPanel({ dashboard, currentUser, onRefresh }: ExpensesPan
         ? 'Updates this expense in EXPENSES with updatedBy audit metadata and verification details.'
         : dashboard.inspection.settings.requireTransactionApproval &&
           !(isMaster && dashboard.inspection.settings.autoApproveAdminEntries)
-        ? 'Submits this expense with PENDING approval status for Master Admin review.'
+        ? 'Submits this expense with PENDING approval status for Administrator review.'
         : 'Writes an APPROVED expense record with a unique EXP-ID to EXPENSES and updates meal rate.',
       details: [
         `Category: ${category} (${excludedSet.has(category) ? 'Excluded from Meal Rate' : 'Included in Meal Rate'})`,
@@ -527,7 +527,7 @@ export function ExpensesPanel({ dashboard, currentUser, onRefresh }: ExpensesPan
       });
       setDisputeTarget(null);
       setNotice(
-        `Financial dispute ${res.dispute.disputeId} submitted for ${disputeTarget.id} and routed to Master Admin MRINAL.`
+        `Financial dispute ${res.dispute.disputeId} submitted for ${disputeTarget.id} and routed to the Administrator.`
       );
       await onRefresh();
     } catch (err) {
@@ -562,7 +562,7 @@ export function ExpensesPanel({ dashboard, currentUser, onRefresh }: ExpensesPan
           <Lock className="h-4 w-4 shrink-0" />
           <span>
             This accounting month is CLOSED &amp; LOCKED. Adding, editing, or voiding expenses is
-            disabled unless reopened by Master Admin MRINAL. PDF vouchers remain downloadable.
+            disabled unless reopened by the Administrator. PDF vouchers remain downloadable.
           </span>
         </div>
       )}

@@ -75,7 +75,7 @@ export async function assertMonthEditable(
 ): Promise<void> {
   if (await isMonthClosed(googleToken, spreadsheetId, month)) {
     throw new SheetsApiError(
-      `Month ${month} is closed and locked. Only Master Admin (MRINAL) can reopen it before making changes.`,
+      `Month ${month} is closed and locked. Only the Administrator can reopen it before making changes.`,
       403
     );
   }
@@ -269,7 +269,7 @@ export async function validateAndPreviewMonth(
   }
 
   const [dash, emailLogRes] = await Promise.all([
-    readAllMessData(googleToken, spreadsheetId, month, 'MRINAL'),
+    readAllMessData(googleToken, spreadsheetId, month, '__SYSTEM_ADMIN__'),
     sheetsFetch<{ values?: string[][] }>(
       googleToken,
       `/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(`'EMAIL_LOG'!A1:I`)}`
@@ -521,7 +521,7 @@ export async function closeMonthLedger(
     targetUsername: 'ALL',
     category: 'CLOSING',
     title: `${formatMonthTitle(month)} Closed & Locked`,
-    message: `Master Admin (${actor}) finalized monthly accounting for ${formatMonthTitle(month)} (Meal Rate ৳${(first?.teamMealRate ?? 0).toFixed(2)}).`,
+    message: `Administrator (${actor}) finalized monthly accounting for ${formatMonthTitle(month)} (Meal Rate ৳${(first?.teamMealRate ?? 0).toFixed(2)}).`,
     actor,
   });
 
@@ -708,7 +708,7 @@ export async function generateAndArchiveClosingPdfs(
   month: string
 ): Promise<Array<{ username: string; pdfFileId: string }>> {
   const { validation, closing } = await validateAndPreviewMonth(googleToken, spreadsheetId, month);
-  const dash = await readAllMessData(googleToken, spreadsheetId, month, 'MRINAL');
+  const dash = await readAllMessData(googleToken, spreadsheetId, month, '__SYSTEM_ADMIN__');
   const brandName = dash.inspection.settings.statementBrandName || 'MEAL 2027';
   const tagline = dash.inspection.settings.statementTagline || 'Smart Mess Management';
   const closingId = closing?.closingId || `PREVIEW-${month}`;
@@ -871,8 +871,10 @@ export async function sendMonthlyStatementsBatch(
     }
   }
 
+  const masterAdminTarget =
+    dash.members.find((m) => m.role === 'MASTER_ADMIN')?.username || actor || 'ADMIN';
   await createNotification(googleToken, spreadsheetId, {
-    targetUsername: 'MRINAL',
+    targetUsername: masterAdminTarget,
     category: 'CLOSING',
     title: `Statement Email Dispatch (${formatMonthTitle(month)})`,
     message: `Sent: ${sent.length}, Failed: ${failed.length}, Skipped: ${skipped.length}.`,
@@ -895,7 +897,7 @@ export async function exportFullBackup(
     sheets[name] = batch[ranges[idx]] || [];
   });
   return {
-    format: 'MRINAL_MESS_BACKUP_V1',
+    format: 'THE_MESS_BACKUP_V1',
     exportedAt: new Date().toISOString(),
     exportedBy: actor,
     spreadsheetTitle,
@@ -914,8 +916,8 @@ export function validateBackupPayload(payload: unknown): {
     return { valid: false, errors: ['Backup payload must be a JSON object.'], summary };
   }
   const p = payload as Partial<DatabaseBackupPayload>;
-  if (p.format !== 'MRINAL_MESS_BACKUP_V1') {
-    errors.push('Unsupported backup format identifier. Expected MRINAL_MESS_BACKUP_V1.');
+  if (p.format !== 'THE_MESS_BACKUP_V1' && p.format !== 'MRINAL_MESS_BACKUP_V1') {
+    errors.push('Unsupported backup format identifier. Expected THE_MESS_BACKUP_V1.');
   }
   if (!p.sheets || typeof p.sheets !== 'object') {
     errors.push('Missing sheets map in backup file.');
@@ -954,11 +956,14 @@ export function validateBackupPayload(payload: unknown): {
   }
 
   const userRows = p.sheets.USERS || [];
-  const hasMrinalAdmin = userRows.slice(1).some(
-    (r) => String(r[2] || '').trim().toUpperCase() === 'MRINAL' && String(r[5] || '').startsWith('scrypt:')
+  const hasMasterAdmin = userRows.slice(1).some(
+    (r) =>
+      (String(r[3] || '').trim().toUpperCase() === 'MASTER_ADMIN' ||
+        String(r[2] || '').trim().toUpperCase() === 'MRINAL') &&
+      String(r[5] || '').startsWith('scrypt:')
   );
-  if (!hasMrinalAdmin) {
-    errors.push('Backup USERS sheet does not contain an active MRINAL Master Admin credential record.');
+  if (!hasMasterAdmin) {
+    errors.push('Backup USERS sheet does not contain an active Administrator (MASTER_ADMIN) credential record.');
   }
 
   return { valid: errors.length === 0, errors, summary };

@@ -121,8 +121,6 @@ export const MASTER_ADMIN_PERMISSIONS: PermissionMap = PERMISSION_DEFINITIONS.re
   {} as PermissionMap
 );
 
-export const INITIAL_MEMBERS = ['MRINAL', 'SALMAN', 'SAJIB'] as const;
-
 export const EXPENSE_CATEGORIES = [
   'Bazar',
   'Meat & Fish',
@@ -557,7 +555,7 @@ export interface CredentialConfirmation {
 }
 
 export interface DatabaseBackupPayload {
-  format: 'MRINAL_MESS_BACKUP_V1';
+  format: 'THE_MESS_BACKUP_V1' | 'MRINAL_MESS_BACKUP_V1';
   exportedAt: string;
   exportedBy: string;
   spreadsheetTitle: string;
@@ -725,8 +723,11 @@ export interface TransactionRecoveryTimeline {
 
 export interface WorkspacePublicStatus {
   initialized: boolean;
+  databaseCreated?: boolean;
   hasAdminAccount: boolean;
+  spreadsheetTitle?: string;
   brandName: string;
+  tagline?: string;
   maintenanceMode: boolean;
   maintenanceMessage: string;
   ownerConnected: boolean;

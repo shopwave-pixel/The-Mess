@@ -8,8 +8,8 @@ interface BrandLogoProps {
 export function BrandLogo({
   variant = 'dark',
   size = 'md',
-  subtitle = 'Smart Mess Management',
-  brandTitle = 'MRINAL MESS',
+  subtitle = 'MEAL 2027 · Smart Mess Management',
+  brandTitle = 'THE MESS',
 }: BrandLogoProps) {
   const markSize = size === 'sm' ? 'h-8 w-8' : size === 'lg' ? 'h-11 w-11' : 'h-9 w-9';
   const titleSize =
@@ -19,7 +19,7 @@ export function BrandLogo({
 
   return (
     <div className="flex items-center gap-3 select-none min-w-0">
-      {/* Geometric Architectural Ledger Monogram */}
+      {/* Geometric Architectural THE MESS Monogram */}
       <div
         className={`relative flex shrink-0 items-center justify-center rounded-lg border ${markSize} ${
           isLight
@@ -40,24 +40,24 @@ export function BrandLogo({
             strokeWidth="1.2"
           />
           <path
-            d="M8.5 23V10L16 16.5L23.5 10V23"
+            d="M8 10.5H20.5M14.25 10.5V22.5"
             stroke="currentColor"
             strokeWidth="2.2"
             strokeLinecap="square"
-            strokeLinejoin="miter"
           />
           <path
-            d="M16 16.5V23.5"
+            d="M19 22.5V14L22.5 18.2L26 14V22.5"
             stroke="#14B8A6"
-            strokeWidth="2.2"
+            strokeWidth="2"
             strokeLinecap="square"
+            strokeLinejoin="miter"
           />
         </svg>
       </div>
 
       <div className="min-w-0">
         <div
-          className={`truncate font-display font-bold tracking-[0.04em] leading-tight whitespace-nowrap ${titleSize} ${
+          className={`truncate font-display font-bold tracking-[0.05em] leading-tight whitespace-nowrap ${titleSize} ${
             isLight ? 'text-white' : 'text-[#0B1324] dark:text-slate-100'
           }`}
         >

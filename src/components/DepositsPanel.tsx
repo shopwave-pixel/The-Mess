@@ -64,7 +64,7 @@ function statusTagClass(status: TransactionStatus): string {
 
 export function DepositsPanel({ dashboard, currentUser, onRefresh }: DepositsPanelProps) {
   const isClosed = dashboard.selectedMonthClosed;
-  const isMaster = currentUser.role === 'MASTER_ADMIN' && currentUser.username === 'MRINAL';
+  const isMaster = currentUser.role === 'MASTER_ADMIN';
   const myProfile = dashboard.members.find((m) => m.username === currentUser.username);
   const isMemberActive = !myProfile || myProfile.lifecycleState === 'ACTIVE';
   const canAdd = !isClosed && isMemberActive && (isMaster || currentUser.permissions.add_own_deposits);
@@ -85,7 +85,7 @@ export function DepositsPanel({ dashboard, currentUser, onRefresh }: DepositsPan
   const [editingId, setEditingId] = useState<string | null>(null);
   const [date, setDate] = useState(dashboard.todayDate);
   const [username, setUsername] = useState(
-    isMaster ? dashboard.members[0]?.username || 'MRINAL' : currentUser.username
+    isMaster ? dashboard.members[0]?.username || currentUser.username : currentUser.username
   );
   const [amount, setAmount] = useState('');
   const [description, setDescription] = useState('');
@@ -187,7 +187,9 @@ export function DepositsPanel({ dashboard, currentUser, onRefresh }: DepositsPan
   const resetForm = () => {
     setEditingId(null);
     setDate(dashboard.todayDate);
-    setUsername(isMaster ? dashboard.members[0]?.username || 'MRINAL' : currentUser.username);
+    setUsername(
+      isMaster ? dashboard.members[0]?.username || currentUser.username : currentUser.username
+    );
     setAmount('');
     setDescription('');
     setPaymentMethod('CASH');
@@ -289,7 +291,7 @@ export function DepositsPanel({ dashboard, currentUser, onRefresh }: DepositsPan
         ? 'Updates this deposit entry in DEPOSITS with updatedBy audit metadata and verification fields.'
         : dashboard.inspection.settings.requireTransactionApproval &&
           !(isMaster && dashboard.inspection.settings.autoApproveAdminEntries)
-        ? 'Submits this deposit with PENDING approval status for Master Admin review.'
+        ? 'Submits this deposit with PENDING approval status for Administrator review.'
         : 'Appends an APPROVED deposit transaction with a unique DEP-ID to the DEPOSITS sheet.',
       details: [
         `Member: ${username} · Date: ${date}`,
@@ -538,7 +540,7 @@ export function DepositsPanel({ dashboard, currentUser, onRefresh }: DepositsPan
       });
       setDisputeTarget(null);
       setNotice(
-        `Financial dispute ${res.dispute.disputeId} submitted for ${disputeTarget.id} and routed to Master Admin MRINAL.`
+        `Financial dispute ${res.dispute.disputeId} submitted for ${disputeTarget.id} and routed to the Administrator.`
       );
       await onRefresh();
     } catch (err) {
@@ -565,7 +567,7 @@ export function DepositsPanel({ dashboard, currentUser, onRefresh }: DepositsPan
           <Lock className="h-4 w-4 shrink-0" />
           <span>
             This accounting month is CLOSED &amp; LOCKED. Adding, editing, or voiding deposits is
-            disabled unless reopened by Master Admin MRINAL. PDF receipts remain downloadable.
+            disabled unless reopened by the Administrator. PDF receipts remain downloadable.
           </span>
         </div>
       )}

@@ -1,0 +1,31 @@
+{
+  "id": "/",
+  "name": "THE MESS — MEAL 2027",
+  "short_name": "THE MESS",
+  "description": "THE MESS — MEAL 2027 · Smart Mess Management. Private mess BDT ledger, Lunch & Dinner calendar, monthly closing, and statement platform.",
+  "theme_color": "#0B1324",
+  "background_color": "#0B1324",
+  "display": "standalone",
+  "start_url": "/",
+  "scope": "/",
+  "icons": [
+    {
+      "src": "/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

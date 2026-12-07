@@ -24,7 +24,7 @@ export const APPS_SCRIPT_BUNDLE: AppsScriptFileEntry[] = [
     filename: 'Code.gs',
     kind: 'Server Script (.gs)',
     description:
-      'Web App entry point (doGet) and automatic MRINAL MESS — MASTER DATABASE creation stored in Script Properties.',
+      'Web App entry point (doGet) and automatic THE MESS — MEAL 2027 DATABASE creation stored in Script Properties.',
     content: CodeGs,
   },
   {
@@ -44,7 +44,7 @@ export const APPS_SCRIPT_BUNDLE: AppsScriptFileEntry[] = [
   {
     filename: 'Permissions.gs',
     kind: 'Server Script (.gs)',
-    description: '21 configurable per-member permissions with immutable MRINAL Master Admin guard.',
+    description: '21 configurable per-member permissions with immutable Administrator (MASTER_ADMIN) guard.',
     content: PermissionsGs,
   },
   {
@@ -89,7 +89,7 @@ export const APPS_SCRIPT_BUNDLE: AppsScriptFileEntry[] = [
   {
     filename: 'Index.html',
     kind: 'HTML Template (.html)',
-    description: 'MRINAL MESS standalone Apps Script Web App shell.',
+    description: 'THE MESS standalone Apps Script Web App shell.',
     content: IndexHtml,
   },
   {

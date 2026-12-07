@@ -1,32 +1,23 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
-  ArrowLeft,
   ArrowRight,
-  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
-  Copy,
   Database,
-  ExternalLink,
   Eye,
   EyeOff,
   KeyRound,
   Lock,
-  Plus,
-  RefreshCw,
-  Settings2,
   ShieldCheck,
+  Sparkles,
   UserCheck,
 } from 'lucide-react';
-import type { User } from 'firebase/auth';
 import {
   ApiError,
   changeOwnPasswordApi,
-  createMasterDatabaseApi,
-  getSessionDatabaseApi,
-  inspectSpreadsheetApi,
+  createSetupDatabaseApi,
   loginMessUserApi,
   resetPasswordWithCodeApi,
   setMessSessionToken,
@@ -34,71 +25,75 @@ import {
 } from '../lib/api';
 import {
   DATABASE_SHEETS,
-  INITIAL_MEMBERS,
   type AuthSessionUser,
   type SpreadsheetInspection,
   type WorkspacePublicStatus,
 } from '../types/mess';
 import { BrandLogo } from './BrandLogo';
-import { ConfirmDialog } from './ConfirmDialog';
 
-const REMEMBER_LOGIN_ID_KEY = 'mrinal_mess_remembered_login_id';
-
-interface OpeningBalanceDraft {
-  enabled: boolean;
-  direction: 'RECEIVABLE' | 'PAYABLE';
-  amount: string;
-  openingDate: string;
-  description: string;
-}
+const REMEMBER_LOGIN_ID_KEY = 'the_mess_remembered_login_id';
+const LEGACY_REMEMBER_KEY = 'mrinal_mess_remembered_login_id';
 
 interface AuthFlowViewProps {
-  googleUser: User | null;
-  googleReady: boolean;
   workspaceStatus: WorkspacePublicStatus | null;
+  statusLoading?: boolean;
   sessionNotice?: string | null;
-  onGoogleSignIn: () => Promise<void>;
-  onGoogleSignOut: () => Promise<void>;
-  onRefreshWorkspaceStatus: () => Promise<void>;
+  onRefreshWorkspaceStatus: () => Promise<WorkspacePublicStatus | null | void>;
   onAuthenticated: (user: AuthSessionUser, spreadsheetId?: string) => Promise<void> | void;
 }
 
 export function AuthFlowView({
-  googleUser,
-  googleReady,
   workspaceStatus,
+  statusLoading = false,
   sessionNotice,
-  onGoogleSignIn,
-  onGoogleSignOut,
   onRefreshWorkspaceStatus,
   onAuthenticated,
 }: AuthFlowViewProps) {
-  // Always land on Login first; Owner Google Workspace setup is explicit secondary route
-  const [viewMode, setViewMode] = useState<'login' | 'owner_setup'>('login');
-
-  const [googleBusy, setGoogleBusy] = useState(false);
-  const [googleError, setGoogleError] = useState<string | null>(null);
-
-  // Owner Database provisioning / connection state
-  const [dbMode, setDbMode] = useState<'create' | 'connect'>('create');
-  const [sheetInput, setSheetInput] = useState('');
-  const [inspection, setInspection] = useState<SpreadsheetInspection | null>(null);
-  const [dbBusy, setDbBusy] = useState(false);
+  // Setup Wizard Step: 1 = Database Setup, 2 = Create Admin Account, 3 = Complete
+  const [wizardStep, setWizardStep] = useState<1 | 2 | 3>(1);
+  const [wizardCompletedHold, setWizardCompletedHold] = useState(false);
+  const [dbInspection, setDbInspection] = useState<SpreadsheetInspection | null>(null);
+  const [dbNotice, setDbNotice] = useState<string | null>(null);
   const [dbError, setDbError] = useState<string | null>(null);
-  const [copiedId, setCopiedId] = useState(false);
+  const [dbBusy, setDbBusy] = useState(false);
 
-  // Member Login state
+  // Step 2: Create Admin Account
+  const [adminDisplayName, setAdminDisplayName] = useState('');
+  const [adminLoginId, setAdminLoginId] = useState('ADMIN001');
+  const [adminPassword, setAdminPassword] = useState('');
+  const [adminConfirm, setAdminConfirm] = useState('');
+  const [showAdminPassword, setShowAdminPassword] = useState(false);
+  const [showOpeningBalance, setShowOpeningBalance] = useState(false);
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const [openingEnabled, setOpeningEnabled] = useState(false);
+  const [openingDirection, setOpeningDirection] = useState<'RECEIVABLE' | 'PAYABLE'>('RECEIVABLE');
+  const [openingAmount, setOpeningAmount] = useState('');
+  const [openingDate, setOpeningDate] = useState(todayIso);
+  const [openingDescription, setOpeningDescription] = useState('Initial carried balance');
+  const [createdAdminSummary, setCreatedAdminSummary] = useState<{
+    adminDisplayName: string;
+    loginId: string;
+    spreadsheetTitle: string;
+  } | null>(null);
+
+  // Login Screen state
   const [authTab, setAuthTab] = useState<'signin' | 'reset'>('signin');
   const [loginId, setLoginId] = useState<string>(() => {
     try {
-      return localStorage.getItem(REMEMBER_LOGIN_ID_KEY) || '';
+      return (
+        localStorage.getItem(REMEMBER_LOGIN_ID_KEY) ||
+        localStorage.getItem(LEGACY_REMEMBER_KEY) ||
+        ''
+      );
     } catch {
       return '';
     }
   });
   const [rememberLoginId, setRememberLoginId] = useState<boolean>(() => {
     try {
-      return Boolean(localStorage.getItem(REMEMBER_LOGIN_ID_KEY));
+      return Boolean(
+        localStorage.getItem(REMEMBER_LOGIN_ID_KEY) || localStorage.getItem(LEGACY_REMEMBER_KEY)
+      );
     } catch {
       return true;
     }
@@ -106,44 +101,12 @@ export function AuthFlowView({
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
 
-  // Admin setup state + optional Initial Opening Balances
-  const [adminLoginId, setAdminLoginId] = useState('MRINAL001');
-  const [adminFullName, setAdminFullName] = useState('Mrinal');
-  const [adminPassword, setAdminPassword] = useState('');
-  const [adminConfirm, setAdminConfirm] = useState('');
-  const [showAdminPassword, setShowAdminPassword] = useState(false);
-  const [showOpeningBalances, setShowOpeningBalances] = useState(false);
-  const todayIso = new Date().toISOString().slice(0, 10);
-  const [openingDrafts, setOpeningDrafts] = useState<Record<string, OpeningBalanceDraft>>(() => ({
-    MRINAL: {
-      enabled: false,
-      direction: 'RECEIVABLE',
-      amount: '',
-      openingDate: todayIso,
-      description: 'Initial carried balance',
-    },
-    SALMAN: {
-      enabled: false,
-      direction: 'RECEIVABLE',
-      amount: '',
-      openingDate: todayIso,
-      description: 'Initial carried balance',
-    },
-    SAJIB: {
-      enabled: false,
-      direction: 'RECEIVABLE',
-      amount: '',
-      openingDate: todayIso,
-      description: 'Initial carried balance',
-    },
-  }));
-
-  // Reset via single-use code
+  // One-time recovery code activation/reset
   const [resetCode, setResetCode] = useState('');
   const [resetNewPwd, setResetNewPwd] = useState('');
   const [showResetPwd, setShowResetPwd] = useState(false);
 
-  // Forced password rotation on first login with temporary password
+  // Mandatory first-login password change
   const [pendingRotationUser, setPendingRotationUser] = useState<AuthSessionUser | null>(null);
   const [rotCurrent, setRotCurrent] = useState('');
   const [rotNext, setRotNext] = useState('');
@@ -155,204 +118,150 @@ export function AuthFlowView({
   const [authError, setAuthError] = useState<string | null>(null);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
 
-  const [confirmState, setConfirmState] = useState<{
-    open: boolean;
-    title: string;
-    targetTab: string;
-    description: string;
-    details: string[];
-    confirmLabel: string;
-    action: () => Promise<void>;
-  } | null>(null);
-
-  // When inside Owner Setup and Google is signed in, check if server already has an active DB in memory
+  // Synchronize Setup Wizard step automatically from backend workspace status
   useEffect(() => {
-    if (viewMode !== 'owner_setup' || !googleReady || !googleUser || inspection) return;
-    let active = true;
-    (async () => {
-      try {
-        const res = await getSessionDatabaseApi();
-        if (active && res.spreadsheetId) {
-          setSheetInput(res.spreadsheetId);
-          setDbBusy(true);
-          const inspected = await inspectSpreadsheetApi(res.spreadsheetId, false);
-          if (active) setInspection(inspected.inspection);
-        }
-      } catch {
-        // Ignore; owner can create or connect a DB cleanly
-      } finally {
-        if (active) setDbBusy(false);
-      }
-    })();
-    return () => {
-      active = false;
-    };
-  }, [viewMode, googleReady, googleUser, inspection]);
-
-  const handleGoogleConnect = async () => {
-    setGoogleError(null);
-    setGoogleBusy(true);
-    try {
-      await onGoogleSignIn();
-    } catch (err) {
-      setGoogleError(
-        err instanceof Error ? err.message : 'Unable to connect Google Workspace account.'
-      );
-    } finally {
-      setGoogleBusy(false);
-    }
-  };
-
-  const requestCreateMasterDatabase = () => {
-    setDbError(null);
-    setConfirmState({
-      open: true,
-      title: 'Create New Master Database',
-      targetTab: `MRINAL MESS — MASTER DATABASE (${DATABASE_SHEETS.length} Sheets)`,
-      description:
-        'Creates a brand-new normalized Google Spreadsheet in your Google Drive with 18 accounting & operational sheets and seeded member profiles (MRINAL, SALMAN, SAJIB).',
-      details: [
-        'Spreadsheet: MRINAL MESS — MASTER DATABASE',
-        `Normalized Tabs (${DATABASE_SHEETS.length}): ${DATABASE_SHEETS.join(', ')}`,
-        'Currency: BDT (৳) · Meals: Lunch & Dinner · Dhaka BST',
-      ],
-      confirmLabel: 'Provision Master Database',
-      action: async () => {
-        setDbBusy(true);
-        try {
-          const res = await createMasterDatabaseApi();
-          setInspection(res.inspection);
-          setSheetInput(res.inspection.spreadsheetId);
-          await onRefreshWorkspaceStatus();
-          setAuthNotice('Master Database linked. Initialize Master Admin (MRINAL) below.');
-        } finally {
-          setDbBusy(false);
-        }
-      },
-    });
-  };
-
-  const handleInspectExisting = async (e: FormEvent, ensureSchema = false) => {
-    e.preventDefault();
-    setDbError(null);
-    if (!sheetInput.trim()) {
-      setDbError('Paste your MRINAL MESS — MASTER DATABASE URL or Spreadsheet ID.');
+    if (!workspaceStatus) return;
+    if (wizardCompletedHold) {
+      setWizardStep(3);
       return;
     }
-
-    if (ensureSchema) {
-      setConfirmState({
-        open: true,
-        title: 'Initialize Missing Database Sheets',
-        targetTab: `All ${DATABASE_SHEETS.length} Normalized Tabs`,
-        description:
-          'Adds any missing MEAL 2027 schema tabs and frozen headers to the selected Google Spreadsheet without overwriting existing records.',
-        details: [`Spreadsheet ID: ${sheetInput.trim()}`],
-        confirmLabel: 'Initialize Schema',
-        action: async () => {
-          setDbBusy(true);
-          try {
-            const res = await inspectSpreadsheetApi(sheetInput.trim(), true);
-            setInspection(res.inspection);
-            await onRefreshWorkspaceStatus();
-          } finally {
-            setDbBusy(false);
-          }
-        },
-      });
-      return;
+    if (!workspaceStatus.databaseCreated) {
+      setWizardStep(1);
+    } else if (!workspaceStatus.hasAdminAccount) {
+      setWizardStep(2);
     }
+  }, [workspaceStatus, wizardCompletedHold]);
 
+  const validateStrongPassword = (pwd: string): string | null => {
+    if (pwd.length < 10) return 'Password must be at least 10 characters long.';
+    if (!/[A-Z]/.test(pwd)) return 'Password must include at least one uppercase letter.';
+    if (!/[a-z]/.test(pwd)) return 'Password must include at least one lowercase letter.';
+    if (!/[0-9]/.test(pwd)) return 'Password must include at least one number.';
+    return null;
+  };
+
+  const handleCreateDatabase = async () => {
+    setDbError(null);
+    setDbNotice(null);
     setDbBusy(true);
     try {
-      const res = await inspectSpreadsheetApi(sheetInput.trim(), false);
-      setInspection(res.inspection);
+      const res = await createSetupDatabaseApi();
+      setDbInspection(res.inspection);
+      setDbNotice(
+        res.message ||
+          `Database "${res.inspection.spreadsheetTitle}" is ready with ${DATABASE_SHEETS.length} sheets.`
+      );
       await onRefreshWorkspaceStatus();
+      if (res.inspection.hasAdminAccount) {
+        setCreatedAdminSummary({
+          adminDisplayName: 'Administrator',
+          loginId: adminLoginId || 'ADMIN001',
+          spreadsheetTitle: res.inspection.spreadsheetTitle,
+        });
+        setWizardCompletedHold(true);
+        setWizardStep(3);
+      } else {
+        setWizardStep(2);
+      }
     } catch (err) {
-      setDbError(err instanceof Error ? err.message : 'Unable to inspect Google Spreadsheet.');
+      setDbError(err instanceof Error ? err.message : 'Unable to create database.');
     } finally {
       setDbBusy(false);
     }
   };
 
-  const handleCopyId = async () => {
-    if (!inspection) return;
-    await navigator.clipboard.writeText(inspection.spreadsheetId).catch(() => undefined);
-    setCopiedId(true);
-    setTimeout(() => setCopiedId(false), 1800);
-  };
-
-  const handleSetupAdmin = (e: FormEvent) => {
+  const handleCreateAdminAccount = async (e: FormEvent) => {
     e.preventDefault();
-    if (!inspection) return;
     setAuthError(null);
     setAuthNotice(null);
+
+    const trimmedName = adminDisplayName.trim();
     const cleanedLoginId = adminLoginId.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+    if (trimmedName.length < 2) {
+      setAuthError('Admin Display Name must be at least 2 characters.');
+      return;
+    }
     if (cleanedLoginId.length < 4) {
-      setAuthError('Admin Login ID must be at least 4 alphanumeric characters (e.g., MRINAL001).');
+      setAuthError('Login ID must be at least 4 alphanumeric characters (e.g., ADMIN001).');
       return;
     }
     if (adminPassword !== adminConfirm) {
-      setAuthError('Passwords do not match.');
+      setAuthError('Password and Confirm Password do not match.');
       return;
     }
-    if (adminPassword.length < 8) {
-      setAuthError('Password must be at least 8 characters with upper, lower, and a number.');
+    const pwdErr = validateStrongPassword(adminPassword);
+    if (pwdErr) {
+      setAuthError(pwdErr);
       return;
     }
 
-    const openingBalancesPayload = INITIAL_MEMBERS.map((uname) => {
-      const d = openingDrafts[uname];
-      const amt = Number(d?.amount || 0);
-      if (!d?.enabled || !Number.isFinite(amt) || amt <= 0) return null;
-      return {
-        username: uname,
+    const openingBalances: Array<{
+      username: string;
+      amount: number;
+      direction: 'RECEIVABLE' | 'PAYABLE';
+      openingDate?: string;
+      description?: string;
+    }> = [];
+
+    if (openingEnabled) {
+      const amt = Number(openingAmount);
+      if (!Number.isFinite(amt) || amt <= 0) {
+        setAuthError('Enter a positive BDT opening balance amount or disable the optional field.');
+        return;
+      }
+      openingBalances.push({
+        username: cleanedLoginId,
         amount: Number(amt.toFixed(2)),
-        direction: d.direction,
-        openingDate: d.openingDate || todayIso,
-        description: d.description.trim() || `Initial ${d.direction.toLowerCase()} opening balance`,
-      };
-    }).filter((x): x is NonNullable<typeof x> => x !== null);
+        direction: openingDirection,
+        openingDate: openingDate || todayIso,
+        description:
+          openingDescription.trim() || `Initial ${openingDirection.toLowerCase()} balance`,
+      });
+    }
 
-    setConfirmState({
-      open: true,
-      title: 'Initialize Master Admin Account',
-      targetTab: 'USERS, MEMBERS & ADJUSTMENTS',
-      description:
-        'Creates your salted scrypt password hash for MRINAL (MASTER_ADMIN), connects the workspace for all members, and optionally locks any initial opening balances.',
-      details: [
-        `Master Admin: MRINAL (${adminFullName.trim() || 'Mrinal'})`,
-        `Assigned Login ID: ${cleanedLoginId}`,
-        openingBalancesPayload.length > 0
-          ? `Opening Balances Configured: ${openingBalancesPayload.map((o) => `${o.username} (${o.direction} ৳${o.amount})`).join(', ')}`
-          : 'Opening Balances: None set (can be configured in Admin Panel later)',
-      ],
-      confirmLabel: 'Initialize Admin & Enter',
-      action: async () => {
-        setAuthBusy(true);
-        try {
-          const res = await setupAdminAccountApi(
-            inspection.spreadsheetId,
-            adminPassword,
-            adminFullName.trim() || 'Mrinal',
-            cleanedLoginId,
-            openingBalancesPayload
-          );
-          setMessSessionToken(res.token);
-          try {
-            if (rememberLoginId) {
-              localStorage.setItem(REMEMBER_LOGIN_ID_KEY, cleanedLoginId);
-            }
-          } catch {
-            // ignore storage errors
-          }
-          await onRefreshWorkspaceStatus();
-          await onAuthenticated(res.user, res.inspection.spreadsheetId);
-        } finally {
-          setAuthBusy(false);
+    setAuthBusy(true);
+    try {
+      const res = await setupAdminAccountApi({
+        spreadsheetId: dbInspection?.spreadsheetId || undefined,
+        adminDisplayName: trimmedName,
+        loginId: cleanedLoginId,
+        password: adminPassword,
+        confirmPassword: adminConfirm,
+        openingBalances: openingBalances.length > 0 ? openingBalances : undefined,
+      });
+
+      setAdminPassword('');
+      setAdminConfirm('');
+      setCreatedAdminSummary({
+        adminDisplayName: res.adminDisplayName,
+        loginId: res.loginId,
+        spreadsheetTitle: res.inspection.spreadsheetTitle || 'THE MESS — MEAL 2027 DATABASE',
+      });
+      setLoginId(res.loginId);
+      setWizardCompletedHold(true);
+      setWizardStep(3);
+      await onRefreshWorkspaceStatus();
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Unable to create Administrator account.');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleGoToLogin = () => {
+    if (createdAdminSummary?.loginId) {
+      setLoginId(createdAdminSummary.loginId);
+      try {
+        if (rememberLoginId) {
+          localStorage.setItem(REMEMBER_LOGIN_ID_KEY, createdAdminSummary.loginId);
         }
-      },
-    });
+      } catch {
+        // ignore storage errors
+      }
+    }
+    setWizardCompletedHold(false);
+    setAuthError(null);
+    setAuthNotice('Setup complete. Sign in with your Administrator Login ID and password.');
   };
 
   const handleSignIn = async (e: FormEvent) => {
@@ -366,20 +275,21 @@ export function AuthFlowView({
       return;
     }
     if (rawId.includes('@')) {
-      setAuthError('Sign in using your assigned Login ID (e.g., SALMAN001), not your email address.');
+      setAuthError('Sign in using your assigned Login ID (e.g., ADMIN001 or SALMAN001), not your email address.');
       return;
     }
 
     setAuthBusy(true);
     try {
       const normalized = rawId.toUpperCase().replace(/[^A-Z0-9_-]/g, '');
-      const res = await loginMessUserApi(normalized, password, inspection?.spreadsheetId);
+      const res = await loginMessUserApi(normalized, password, dbInspection?.spreadsheetId);
       setMessSessionToken(res.token);
       try {
         if (rememberLoginId) {
           localStorage.setItem(REMEMBER_LOGIN_ID_KEY, normalized);
         } else {
           localStorage.removeItem(REMEMBER_LOGIN_ID_KEY);
+          localStorage.removeItem(LEGACY_REMEMBER_KEY);
         }
       } catch {
         // ignore storage errors
@@ -392,7 +302,7 @@ export function AuthFlowView({
         setRotConfirm('');
         setPendingRotationUser(res.user);
       } else {
-        await onAuthenticated(res.user, inspection?.spreadsheetId || '');
+        await onAuthenticated(res.user, dbInspection?.spreadsheetId || '');
       }
     } catch (err) {
       if (err instanceof ApiError && err.status === 503) {
@@ -415,6 +325,12 @@ export function AuthFlowView({
       return;
     }
 
+    const pwdErr = validateStrongPassword(resetNewPwd);
+    if (pwdErr) {
+      setAuthError(pwdErr);
+      return;
+    }
+
     setAuthBusy(true);
     try {
       const normalized = loginId.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
@@ -422,7 +338,7 @@ export function AuthFlowView({
         normalized,
         resetCode.trim().toUpperCase(),
         resetNewPwd,
-        inspection?.spreadsheetId
+        dbInspection?.spreadsheetId
       );
       setResetCode('');
       setResetNewPwd('');
@@ -439,24 +355,40 @@ export function AuthFlowView({
     e.preventDefault();
     if (!pendingRotationUser) return;
     setAuthError(null);
+
+    if (!rotCurrent) {
+      setAuthError('Enter your current password.');
+      return;
+    }
     if (rotNext !== rotConfirm) {
-      setAuthError('New passwords do not match.');
+      setAuthError('New Password and Confirm New Password do not match.');
       return;
     }
     if (rotNext === rotCurrent) {
-      setAuthError('New password must be different from your temporary password.');
+      setAuthError('New password must be different from your current password.');
       return;
     }
+    const pwdErr = validateStrongPassword(rotNext);
+    if (pwdErr) {
+      setAuthError(pwdErr);
+      return;
+    }
+
     setAuthBusy(true);
     try {
-      const res = await changeOwnPasswordApi(inspection?.spreadsheetId || '', rotCurrent, rotNext);
+      const res = await changeOwnPasswordApi(
+        dbInspection?.spreadsheetId || '',
+        rotCurrent,
+        rotNext,
+        rotConfirm
+      );
       await onAuthenticated(
         {
           ...pendingRotationUser,
           mustChangePassword: false,
           expiresAt: res.expiresAt || pendingRotationUser.expiresAt,
         },
-        inspection?.spreadsheetId || ''
+        dbInspection?.spreadsheetId || ''
       );
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'Unable to update password.');
@@ -465,7 +397,9 @@ export function AuthFlowView({
     }
   };
 
-  const workspaceReady = Boolean(workspaceStatus?.initialized && workspaceStatus?.hasAdminAccount);
+  const showSetupWizard = Boolean(
+    workspaceStatus && (!workspaceStatus.initialized || wizardCompletedHold)
+  );
 
   return (
     <div className="min-h-screen bg-[#F7F7F5] text-[#0B1324] dark:bg-[#070D19] dark:text-slate-100 lg:grid lg:grid-cols-12">
@@ -475,20 +409,20 @@ export function AuthFlowView({
           <BrandLogo
             variant="light"
             size="lg"
-            brandTitle="MRINAL MESS"
+            brandTitle="THE MESS"
             subtitle="MEAL 2027 · Smart Mess Management"
           />
 
           <div className="mt-8 max-w-md lg:mt-14">
             <p className="text-xs font-semibold uppercase tracking-[0.16em] text-[#14B8A6]">
-              MEAL 2027 Platform
+              MEAL 2027 · Smart Mess Management
             </p>
             <h1 className="mt-2.5 font-display text-2xl font-bold tracking-tight text-white [text-wrap:balance] sm:text-3xl lg:text-[34px] lg:leading-[1.15]">
-              Smart Mess Management for Transparent BDT Accounting.
+              Transparent BDT Mess Accounting Built for Real Teams.
             </h1>
             <p className="mt-3 text-sm leading-relaxed text-slate-300">
-              Individual member accounts, verified deposits and expenses, Lunch and Dinner scheduling,
-              monthly closings, and immutable audit history in one unified system.
+              Individual member accounts, verified deposits and expenses, Lunch &amp; Dinner
+              scheduling, monthly closings, and immutable audit history in one system.
             </p>
           </div>
 
@@ -500,8 +434,8 @@ export function AuthFlowView({
               <div>
                 <div className="font-semibold text-white">Individual Login ID Security</div>
                 <p className="mt-0.5 text-slate-400">
-                  Members sign in directly using Admin-issued Login IDs and salted passwords. Emails
-                  are reserved strictly for private monthly PDF statements.
+                  Members sign in using Admin-issued Login IDs and salted passwords. Emails are
+                  reserved strictly for private monthly PDF statements.
                 </p>
               </div>
             </div>
@@ -524,10 +458,10 @@ export function AuthFlowView({
                 <ShieldCheck className="h-4 w-4" />
               </div>
               <div>
-                <div className="font-semibold text-white">Master Admin Governance (MRINAL)</div>
+                <div className="font-semibold text-white">Administrator Governance</div>
                 <p className="mt-0.5 text-slate-400">
-                  21 dynamic member permissions, automated Drive backups, and audited transaction
-                  recovery without silent edits.
+                  21 dynamic member permissions, automated backups, and audited transaction recovery
+                  without silent overwrites.
                 </p>
               </div>
             </div>
@@ -540,507 +474,93 @@ export function AuthFlowView({
         </div>
       </aside>
 
-      {/* Right Authentication / Owner Setup Surface */}
+      {/* Right Setup Wizard / Authentication Surface */}
       <main className="flex items-center justify-center px-4 py-8 sm:px-6 lg:col-span-7 lg:px-12 lg:py-12">
-        <div className="w-full max-w-[490px]">
+        <div className="w-full max-w-[500px]">
           <div className="rounded-2xl border border-slate-200/90 bg-white p-6 sm:p-9 dark:border-slate-800 dark:bg-[#0F172A]">
-            {viewMode === 'login' ? (
-              pendingRotationUser ? (
-                /* MANDATORY TEMPORARY PASSWORD CHANGE */
-                <div>
-                  <div className="rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-950 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
-                    First-login security step required before entering MEAL 2027.
-                  </div>
-                  <h2 className="mt-4 font-display text-xl font-bold text-[#0B1324] dark:text-slate-100">
-                    Set your personal password
-                  </h2>
-                  <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400">
-                    <span className="font-semibold text-[#0B1324] dark:text-slate-200">
-                      {pendingRotationUser.fullName}
-                    </span>{' '}
-                    <span className="font-mono text-xs text-slate-500">
-                      ({pendingRotationUser.loginId} · {pendingRotationUser.memberId})
-                    </span>{' '}
-                    must replace their temporary password.
-                  </p>
-
-                  {authError && (
-                    <div className="mt-4 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700 dark:border-red-900 dark:bg-red-950/50 dark:text-red-300">
-                      {authError}
-                    </div>
-                  )}
-
-                  <form onSubmit={handleMandatoryRotation} className="mt-5 space-y-4">
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                        Current Temporary Password
-                      </label>
-                      <div className="relative mt-1.5">
-                        <input
-                          type={showRotCurrent ? 'text' : 'password'}
-                          value={rotCurrent}
-                          onChange={(e) => setRotCurrent(e.target.value)}
-                          required
-                          autoComplete="current-password"
-                          placeholder="Enter temporary password"
-                          className="h-11 w-full rounded-lg border border-slate-300 bg-white pl-3.5 pr-10 text-sm text-[#0B1324] focus:border-[#0F766E] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setShowRotCurrent((v) => !v)}
-                          className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
-                          aria-label="Toggle temporary password visibility"
-                        >
-                          {showRotCurrent ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                        </button>
-                      </div>
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                        New Personal Password
-                      </label>
-                      <div className="relative mt-1.5">
-                        <input
-                          type={showRotNext ? 'text' : 'password'}
-                          value={rotNext}
-                          onChange={(e) => setRotNext(e.target.value)}
-                          required
-                          autoComplete="new-password"
-                          placeholder="Min 8 chars, upper, lower & number"
-                          className="h-11 w-full rounded-lg border border-slate-300 bg-white pl-3.5 pr-10 text-sm text-[#0B1324] focus:border-[#0F766E] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setShowRotNext((v) => !v)}
-                          className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
-                          aria-label="Toggle new password visibility"
-                        >
-                          {showRotNext ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                        </button>
-                      </div>
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                        Confirm New Password
-                      </label>
-                      <input
-                        type={showRotNext ? 'text' : 'password'}
-                        value={rotConfirm}
-                        onChange={(e) => setRotConfirm(e.target.value)}
-                        required
-                        autoComplete="new-password"
-                        className="mt-1.5 h-11 w-full rounded-lg border border-slate-300 bg-white px-3.5 text-sm text-[#0B1324] focus:border-[#0F766E] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-                      />
-                    </div>
-
-                    <button
-                      type="submit"
-                      disabled={authBusy}
-                      className="h-11 w-full rounded-lg bg-[#0F766E] text-sm font-semibold text-white transition-colors hover:bg-[#0D625B] disabled:opacity-60"
-                    >
-                      {authBusy ? 'Updating Password...' : 'Save Password & Sign In'}
-                    </button>
-                  </form>
+            {statusLoading && !workspaceStatus ? (
+              <div className="py-12 text-center">
+                <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-xl border border-slate-200 bg-[#F7F7F5] text-[#0F766E] dark:border-slate-800 dark:bg-slate-900 dark:text-[#14B8A6]">
+                  <Database className="h-5 w-5 animate-spin" />
                 </div>
-              ) : (
-                /* PRIMARY LOGIN SCREEN (FIRST SCREEN ALWAYS) */
-                <div>
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#0F766E] dark:text-[#14B8A6]">
-                        Member &amp; Admin Access
-                      </div>
-                      <h2 className="mt-1 font-display text-2xl font-bold tracking-tight text-[#0B1324] dark:text-slate-100">
-                        Sign in to MEAL 2027
-                      </h2>
-                    </div>
-                  </div>
-                  <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400">
-                    Enter your Admin-issued Login ID and password. Email addresses are used solely for
-                    monthly statement delivery.
-                  </p>
-
-                  {workspaceStatus && !workspaceReady && (
-                    <div className="mt-4 flex flex-col gap-2 rounded-lg border border-slate-200 bg-[#F7F7F5] px-3.5 py-3 text-xs text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
-                      <div className="font-semibold text-[#0B1324] dark:text-slate-100">
-                        Owner Google Workspace connection needed
-                      </div>
-                      <p className="leading-relaxed">
-                        If this is a fresh deployment, Master Admin (MRINAL) must connect the Google
-                        Master Database once before members can sign in.
-                      </p>
-                      <button
-                        type="button"
-                        onClick={() => setViewMode('owner_setup')}
-                        className="inline-flex h-8 w-fit items-center gap-1.5 rounded-md bg-[#0B1324] px-3 font-semibold text-white hover:bg-[#16223C] dark:bg-[#0F766E]"
-                      >
-                        <Settings2 className="h-3.5 w-3.5" />
-                        Open Owner Workspace Setup
-                      </button>
-                    </div>
-                  )}
-
-                  {workspaceStatus?.maintenanceMode && (
-                    <div className="mt-4 flex items-start gap-2.5 rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
-                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700 dark:text-amber-400" />
-                      <div>
-                        <div className="font-semibold">Maintenance Mode Active</div>
-                        <div className="mt-0.5 opacity-90">
-                          {workspaceStatus.maintenanceMessage ||
-                            'System is under maintenance. Only Master Admin (MRINAL) may sign in.'}
-                        </div>
-                      </div>
-                    </div>
-                  )}
-
-                  {sessionNotice && !authError && (
-                    <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
-                      {sessionNotice}
-                    </div>
-                  )}
-
-                  {authNotice && (
-                    <div className="mt-4 rounded-lg border border-teal-200 bg-teal-50 px-3.5 py-2.5 text-xs font-medium text-[#0F766E] dark:border-teal-900 dark:bg-teal-950/50 dark:text-[#14B8A6]">
-                      {authNotice}
-                    </div>
-                  )}
-
-                  {authError && (
-                    <div className="mt-4 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700 dark:border-red-900 dark:bg-red-950/50 dark:text-red-300">
-                      {authError}
-                    </div>
-                  )}
-
-                  {authTab === 'signin' ? (
-                    <form onSubmit={handleSignIn} className="mt-5 space-y-4">
-                      <div>
-                        <label
-                          htmlFor="mess-login-id"
-                          className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
-                        >
-                          Login ID
-                        </label>
-                        <input
-                          id="mess-login-id"
-                          type="text"
-                          value={loginId}
-                          onChange={(e) => setLoginId(e.target.value.toUpperCase())}
-                          placeholder="e.g., MRINAL001 or SALMAN001"
-                          autoComplete="username"
-                          required
-                          className="mt-1.5 h-11 w-full rounded-lg border border-slate-300 bg-white px-3.5 font-mono text-sm font-semibold uppercase tracking-wide text-[#0B1324] placeholder:font-normal placeholder:normal-case placeholder:tracking-normal placeholder:text-slate-400 focus:border-[#0F766E] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-                        />
-                      </div>
-
-                      <div>
-                        <label
-                          htmlFor="mess-login-pwd"
-                          className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
-                        >
-                          Password
-                        </label>
-                        <div className="relative mt-1.5">
-                          <input
-                            id="mess-login-pwd"
-                            type={showPassword ? 'text' : 'password'}
-                            value={password}
-                            onChange={(e) => setPassword(e.target.value)}
-                            required
-                            autoComplete="current-password"
-                            placeholder="Enter your password"
-                            className="h-11 w-full rounded-lg border border-slate-300 bg-white pl-3.5 pr-11 text-sm text-[#0B1324] focus:border-[#0F766E] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => setShowPassword((v) => !v)}
-                            className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
-                            aria-label={showPassword ? 'Hide password' : 'Show password'}
-                          >
-                            {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                          </button>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center justify-between gap-2 text-xs">
-                        <label className="inline-flex min-h-[36px] items-center gap-2 text-slate-600 cursor-pointer dark:text-slate-400">
-                          <input
-                            type="checkbox"
-                            checked={rememberLoginId}
-                            onChange={(e) => setRememberLoginId(e.target.checked)}
-                            className="h-4 w-4 rounded border-slate-300 text-[#0F766E] focus:ring-[#0F766E]"
-                          />
-                          Remember Login ID
-                        </label>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setAuthTab('reset');
-                            setAuthError(null);
-                          }}
-                          className="font-medium text-[#0F766E] hover:underline dark:text-[#14B8A6]"
-                        >
-                          Have a one-time code?
-                        </button>
-                      </div>
-
-                      <button
-                        type="submit"
-                        disabled={authBusy}
-                        className="flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-[#0B1324] text-sm font-semibold text-white transition-colors hover:bg-[#16223C] disabled:opacity-60 dark:bg-[#0F766E] dark:hover:bg-[#0D625B]"
-                      >
-                        {authBusy ? 'Verifying Credentials...' : 'Login'}
-                        <ArrowRight className="h-4 w-4" />
-                      </button>
-                    </form>
-                  ) : (
-                    <form onSubmit={handleResetPassword} className="mt-5 space-y-4">
-                      <div>
-                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                          Login ID
-                        </label>
-                        <input
-                          type="text"
-                          value={loginId}
-                          onChange={(e) => setLoginId(e.target.value.toUpperCase())}
-                          placeholder="e.g., SALMAN001"
-                          required
-                          className="mt-1.5 h-11 w-full rounded-lg border border-slate-300 bg-white px-3.5 font-mono text-sm uppercase text-[#0B1324] focus:border-[#0F766E] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                          One-Time Code (from MRINAL)
-                        </label>
-                        <input
-                          type="text"
-                          value={resetCode}
-                          onChange={(e) => setResetCode(e.target.value.toUpperCase())}
-                          required
-                          placeholder="10-character code"
-                          className="mt-1.5 h-11 w-full rounded-lg border border-slate-300 bg-white px-3.5 font-mono text-sm uppercase tracking-widest text-[#0B1324] focus:border-[#0F766E] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                          New Strong Password
-                        </label>
-                        <div className="relative mt-1.5">
-                          <input
-                            type={showResetPwd ? 'text' : 'password'}
-                            value={resetNewPwd}
-                            onChange={(e) => setResetNewPwd(e.target.value)}
-                            required
-                            placeholder="Min 8 chars, upper, lower & number"
-                            className="h-11 w-full rounded-lg border border-slate-300 bg-white pl-3.5 pr-11 text-sm text-[#0B1324] focus:border-[#0F766E] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => setShowResetPwd((v) => !v)}
-                            className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
-                            aria-label="Toggle new password visibility"
-                          >
-                            {showResetPwd ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                          </button>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center justify-between text-xs">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setAuthTab('signin');
-                            setAuthError(null);
-                          }}
-                          className="font-medium text-slate-600 hover:text-[#0B1324] dark:text-slate-400 dark:hover:text-white"
-                        >
-                          Back to Login ID &amp; Password
-                        </button>
-                      </div>
-
-                      <button
-                        type="submit"
-                        disabled={authBusy}
-                        className="flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-[#0F766E] text-sm font-semibold text-white transition-colors hover:bg-[#0D625B] disabled:opacity-60"
-                      >
-                        <KeyRound className="h-4 w-4" />
-                        {authBusy ? 'Activating Account...' : 'Activate Account & Set Password'}
-                      </button>
-                    </form>
-                  )}
-
-                  {/* Discreet Owner Setup Footer Link */}
-                  <div className="mt-7 flex items-center justify-between border-t border-slate-100 pt-4 text-xs dark:border-slate-800">
-                    <span className="text-slate-500 dark:text-slate-400">
-                      Master Admin (MRINAL)?
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setAuthError(null);
-                        setViewMode('owner_setup');
-                      }}
-                      className="font-medium text-slate-600 underline-offset-4 hover:text-[#0B1324] hover:underline dark:text-slate-300 dark:hover:text-white"
-                    >
-                      First-time Owner Setup / Google Workspace Link
-                    </button>
-                  </div>
+                <div className="mt-4 font-display text-base font-bold text-[#0B1324] dark:text-slate-100">
+                  Checking THE MESS Workspace
                 </div>
-              )
-            ) : (
-              /* OWNER SETUP / GOOGLE WORKSPACE LINK VIEW */
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                  Verifying database initialization and administrator status...
+                </p>
+              </div>
+            ) : showSetupWizard ? (
+              /* FIRST-TIME 3-STEP SETUP WIZARD */
               <div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDbError(null);
-                    setAuthError(null);
-                    setViewMode('login');
-                  }}
-                  className="inline-flex h-8 items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-[#0B1324] dark:text-slate-400 dark:hover:text-white"
-                >
-                  <ArrowLeft className="h-3.5 w-3.5" />
-                  Back to Member Login
-                </button>
+                <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#0F766E] dark:text-[#14B8A6]">
+                  THE MESS · Initial Setup Wizard
+                </div>
 
-                {/* Step Progress */}
+                {/* 3-Step Progress Indicator */}
                 <div className="mt-4 mb-6 flex items-center justify-between border-b border-slate-100 pb-3.5 text-xs font-medium text-slate-500 dark:border-slate-800 dark:text-slate-400">
-                  <span className={!googleUser ? 'font-semibold text-[#0B1324] dark:text-white' : 'text-[#0F766E] dark:text-[#14B8A6]'}>
-                    1. Google Link
-                  </span>
-                  <span className="mx-3 h-px flex-1 bg-slate-200 dark:bg-slate-700" />
                   <span
                     className={
-                      googleUser && (!inspection || !inspection.schemaComplete)
-                        ? 'font-semibold text-[#0B1324] dark:text-white'
-                        : inspection?.schemaComplete
-                        ? 'text-[#0F766E] dark:text-[#14B8A6]'
+                      wizardStep === 1
+                        ? 'font-bold text-[#0B1324] dark:text-white'
+                        : 'font-semibold text-[#0F766E] dark:text-[#14B8A6]'
+                    }
+                  >
+                    1. Database Setup
+                  </span>
+                  <span className="mx-2.5 h-px flex-1 bg-slate-200 dark:bg-slate-700" />
+                  <span
+                    className={
+                      wizardStep === 2
+                        ? 'font-bold text-[#0B1324] dark:text-white'
+                        : wizardStep > 2
+                        ? 'font-semibold text-[#0F766E] dark:text-[#14B8A6]'
                         : ''
                     }
                   >
-                    2. Master DB
+                    2. Create Admin
                   </span>
-                  <span className="mx-3 h-px flex-1 bg-slate-200 dark:bg-slate-700" />
-                  <span className={inspection?.schemaComplete ? 'font-semibold text-[#0B1324] dark:text-white' : ''}>
-                    3. Admin Init
+                  <span className="mx-2.5 h-px flex-1 bg-slate-200 dark:bg-slate-700" />
+                  <span
+                    className={
+                      wizardStep === 3 ? 'font-bold text-[#0F766E] dark:text-[#14B8A6]' : ''
+                    }
+                  >
+                    3. Complete
                   </span>
                 </div>
 
-                {!googleReady ? (
-                  <div className="py-10 text-center text-sm text-slate-500 dark:text-slate-400">
-                    Initializing Google Workspace client...
-                  </div>
-                ) : !googleUser ? (
+                {wizardStep === 1 && (
                   <div>
-                    <h2 className="font-display text-xl font-bold text-[#0B1324] dark:text-slate-100">
-                      Link Owner Google Workspace
+                    <h2 className="font-display text-2xl font-bold tracking-tight text-[#0B1324] dark:text-slate-100">
+                      Create Database
                     </h2>
                     <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400">
-                      Only Master Admin (MRINAL) authorizes Google Sheets, Drive receipts/backups,
-                      and Gmail monthly statement delivery. Individual members do not require Google
-                      OAuth.
+                      Automatically initialize{' '}
+                      <span className="font-semibold text-[#0B1324] dark:text-slate-200">
+                        THE MESS — MEAL 2027 DATABASE
+                      </span>{' '}
+                      with all {DATABASE_SHEETS.length} accounting sheets and headers. Existing
+                      records are never overwritten.
                     </p>
 
-                    {googleError && (
-                      <div className="mt-4 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700 dark:border-red-900 dark:bg-red-950/50 dark:text-red-300">
-                        {googleError}
-                      </div>
-                    )}
-
-                    <div className="mt-6">
-                      <button
-                        type="button"
-                        onClick={handleGoogleConnect}
-                        disabled={googleBusy}
-                        className="gsi-material-button w-full"
-                      >
-                        <div className="gsi-material-button-content-wrapper">
-                          <svg className="gsi-material-button-icon" viewBox="0 0 48 48" aria-hidden="true">
-                            <path
-                              fill="#EA4335"
-                              d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
-                            />
-                            <path
-                              fill="#4285F4"
-                              d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
-                            />
-                            <path
-                              fill="#FBBC05"
-                              d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
-                            />
-                            <path
-                              fill="#34A853"
-                              d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
-                            />
-                          </svg>
-                          <span>
-                            {googleBusy ? 'Connecting Google Workspace...' : 'Continue with Google'}
-                          </span>
-                        </div>
-                      </button>
-                    </div>
-                  </div>
-                ) : !inspection || !inspection.schemaComplete ? (
-                  <div>
-                    <div className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-[#F7F7F5] px-3.5 py-2.5 text-xs dark:border-slate-800 dark:bg-slate-900">
-                      <div className="min-w-0 truncate">
-                        <span className="text-slate-500">Owner: </span>
-                        <span className="font-medium text-[#0B1324] dark:text-slate-200">
-                          {googleUser.email}
+                    <div className="mt-4 rounded-xl border border-slate-200 bg-[#F7F7F5] p-4 dark:border-slate-800 dark:bg-slate-900">
+                      <div className="flex items-center justify-between text-xs font-semibold text-[#0B1324] dark:text-slate-100">
+                        <span>Normalized Database Schema</span>
+                        <span className="font-mono text-[11px] text-[#0F766E] dark:text-[#14B8A6]">
+                          {DATABASE_SHEETS.length} Sheets
                         </span>
                       </div>
-                      <button
-                        type="button"
-                        onClick={onGoogleSignOut}
-                        className="shrink-0 font-medium text-slate-600 hover:text-[#0B1324] dark:text-slate-400 dark:hover:text-white"
-                      >
-                        Switch
-                      </button>
-                    </div>
-
-                    <h2 className="mt-5 font-display text-xl font-bold text-[#0B1324] dark:text-slate-100">
-                      Master Database Setup
-                    </h2>
-                    <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-                      Create a new 18-sheet Google Spreadsheet or connect your existing{' '}
-                      <span className="font-medium text-[#0B1324] dark:text-slate-200">
-                        MRINAL MESS — MASTER DATABASE
-                      </span>
-                      .
-                    </p>
-
-                    <div className="mt-4 grid grid-cols-2 gap-1.5 rounded-lg border border-slate-200 bg-[#F7F7F5] p-1 dark:border-slate-800 dark:bg-slate-900">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setDbMode('create');
-                          setDbError(null);
-                        }}
-                        className={`h-9 rounded-md text-xs font-semibold transition-colors ${
-                          dbMode === 'create'
-                            ? 'bg-white text-[#0B1324] shadow-xs dark:bg-slate-800 dark:text-white'
-                            : 'text-slate-600 hover:text-[#0B1324] dark:text-slate-400'
-                        }`}
-                      >
-                        Create New DB
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setDbMode('connect');
-                          setDbError(null);
-                        }}
-                        className={`h-9 rounded-md text-xs font-semibold transition-colors ${
-                          dbMode === 'connect'
-                            ? 'bg-white text-[#0B1324] shadow-xs dark:bg-slate-800 dark:text-white'
-                            : 'text-slate-600 hover:text-[#0B1324] dark:text-slate-400'
-                        }`}
-                      >
-                        Connect Existing
-                      </button>
+                      <div className="mt-2.5 grid grid-cols-2 gap-1.5 font-mono text-[10px] text-slate-600 dark:text-slate-300">
+                        {DATABASE_SHEETS.map((sheetName) => (
+                          <div
+                            key={sheetName}
+                            className="truncate rounded border border-slate-200/80 bg-white px-2 py-1 dark:border-slate-800 dark:bg-slate-950"
+                          >
+                            {sheetName}
+                          </div>
+                        ))}
+                      </div>
                     </div>
 
                     {dbError && (
@@ -1049,114 +569,34 @@ export function AuthFlowView({
                       </div>
                     )}
 
-                    {dbMode === 'create' ? (
-                      <div className="mt-4 space-y-4">
-                        <div className="rounded-xl border border-slate-200 bg-[#F7F7F5] p-4 dark:border-slate-800 dark:bg-slate-900">
-                          <div className="text-xs font-semibold text-[#0B1324] dark:text-slate-100">
-                            Automated {DATABASE_SHEETS.length}-Sheet Provisioning
-                          </div>
-                          <div className="mt-2.5 grid grid-cols-2 gap-1.5 font-mono text-[10px] text-slate-600 dark:text-slate-300">
-                            {DATABASE_SHEETS.map((sheetName) => (
-                              <div
-                                key={sheetName}
-                                className="truncate rounded border border-slate-200/80 bg-white px-2 py-1 dark:border-slate-800 dark:bg-slate-950"
-                              >
-                                {sheetName}
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-
-                        <button
-                          type="button"
-                          onClick={requestCreateMasterDatabase}
-                          disabled={dbBusy}
-                          className="flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-[#0F766E] px-4 text-sm font-semibold text-white transition-colors hover:bg-[#0D625B] disabled:opacity-60"
-                        >
-                          <Plus className="h-4 w-4" />
-                          {dbBusy ? 'Provisioning Master DB...' : 'Create New Master Database'}
-                        </button>
-                      </div>
-                    ) : (
-                      <form onSubmit={(e) => handleInspectExisting(e, false)} className="mt-4 space-y-4">
-                        <div>
-                          <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
-                            Google Spreadsheet URL or ID
-                          </label>
-                          <input
-                            type="text"
-                            value={sheetInput}
-                            onChange={(e) => setSheetInput(e.target.value)}
-                            placeholder="https://docs.google.com/spreadsheets/d/..."
-                            className="mt-1.5 h-11 w-full rounded-lg border border-slate-300 bg-white px-3.5 font-mono text-xs text-[#0B1324] focus:border-[#0F766E] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-                          />
-                        </div>
-
-                        {inspection && !inspection.schemaComplete && (
-                          <div className="rounded-lg border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
-                            <div className="font-semibold">
-                              Connected &ldquo;{inspection.spreadsheetTitle}&rdquo;, but required schema
-                              tabs are missing or need upgrade.
-                            </div>
-                            <button
-                              type="button"
-                              onClick={(e) => handleInspectExisting(e, true)}
-                              className="mt-2.5 inline-flex h-8 items-center gap-1.5 rounded-md bg-amber-800 px-3 text-xs font-semibold text-white hover:bg-amber-900"
-                            >
-                              <RefreshCw className="h-3.5 w-3.5" />
-                              Upgrade / Initialize Schema
-                            </button>
-                          </div>
-                        )}
-
-                        <button
-                          type="submit"
-                          disabled={dbBusy}
-                          className="flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-[#0B1324] px-4 text-sm font-semibold text-white transition-colors hover:bg-[#16223C] disabled:opacity-60 dark:bg-[#0F766E]"
-                        >
-                          {dbBusy ? 'Inspecting Spreadsheet...' : 'Inspect & Connect Database'}
-                          <ArrowRight className="h-4 w-4" />
-                        </button>
-                      </form>
-                    )}
+                    <button
+                      type="button"
+                      onClick={handleCreateDatabase}
+                      disabled={dbBusy}
+                      className="mt-5 flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-[#0F766E] px-4 text-sm font-semibold text-white transition-colors hover:bg-[#0D625B] disabled:opacity-60"
+                    >
+                      <Database className="h-4 w-4" />
+                      {dbBusy ? 'Creating Database...' : 'Create Database'}
+                    </button>
                   </div>
-                ) : !inspection.hasAdminAccount ? (
-                  /* STEP 3A: FIRST-TIME MASTER ADMIN SETUP + OPTIONAL INITIAL OPENING BALANCES */
+                )}
+
+                {wizardStep === 2 && (
                   <div>
-                    <div className="flex items-center justify-between gap-2 rounded-lg border border-teal-200 bg-teal-50/70 px-3.5 py-2.5 text-xs dark:border-teal-900 dark:bg-teal-950/40">
-                      <div className="flex min-w-0 items-center gap-2">
-                        <CheckCircle2 className="h-4 w-4 shrink-0 text-[#0F766E] dark:text-[#14B8A6]" />
-                        <span className="truncate font-medium text-[#0B1324] dark:text-slate-100">
-                          {inspection.spreadsheetTitle}
-                        </span>
-                      </div>
-                      <div className="flex shrink-0 items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={handleCopyId}
-                          className="inline-flex items-center gap-1 font-mono text-[11px] font-medium text-[#0F766E] hover:underline dark:text-[#14B8A6]"
-                        >
-                          {copiedId ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
-                          ID
-                        </button>
-                        <a
-                          href={inspection.spreadsheetUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="text-slate-500 hover:text-[#0B1324] dark:hover:text-white"
-                          title="Open in Google Sheets"
-                        >
-                          <ExternalLink className="h-3.5 w-3.5" />
-                        </a>
-                      </div>
+                    <div className="mb-4 flex items-center gap-2 rounded-lg border border-teal-200 bg-teal-50/80 px-3.5 py-2.5 text-xs font-medium text-[#0F766E] dark:border-teal-900 dark:bg-teal-950/40 dark:text-[#14B8A6]">
+                      <CheckCircle2 className="h-4 w-4 shrink-0" />
+                      <span className="truncate">
+                        {dbNotice ||
+                          `${workspaceStatus?.spreadsheetTitle || 'THE MESS — MEAL 2027 DATABASE'} ready`}
+                      </span>
                     </div>
 
-                    <h2 className="mt-5 font-display text-xl font-bold text-[#0B1324] dark:text-slate-100">
-                      Initialize Master Admin
+                    <h2 className="font-display text-xl font-bold text-[#0B1324] dark:text-slate-100">
+                      Create Administrator Account
                     </h2>
                     <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-                      Set the permanent Login ID and password for MRINAL. Profiles for SALMAN and
-                      SAJIB are ready for credential provisioning.
+                      Set up the permanent Administrator account. You will be asked to set a fresh
+                      personal password on your first sign-in.
                     </p>
 
                     {authError && (
@@ -1165,13 +605,35 @@ export function AuthFlowView({
                       </div>
                     )}
 
-                    <form onSubmit={handleSetupAdmin} className="mt-4 space-y-3.5">
+                    <form onSubmit={handleCreateAdminAccount} className="mt-4 space-y-3.5">
                       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                         <div>
-                          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                            Admin Login ID
+                          <label
+                            htmlFor="setup-admin-name"
+                            className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
+                          >
+                            Admin Display Name
                           </label>
                           <input
+                            id="setup-admin-name"
+                            type="text"
+                            value={adminDisplayName}
+                            onChange={(e) => setAdminDisplayName(e.target.value)}
+                            required
+                            placeholder="e.g., Mess Manager"
+                            className="mt-1 h-11 w-full rounded-lg border border-slate-300 bg-white px-3.5 text-sm text-[#0B1324] focus:border-[#0F766E] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                          />
+                        </div>
+
+                        <div>
+                          <label
+                            htmlFor="setup-admin-loginid"
+                            className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
+                          >
+                            Login ID
+                          </label>
+                          <input
+                            id="setup-admin-loginid"
                             type="text"
                             value={adminLoginId}
                             onChange={(e) =>
@@ -1180,34 +642,27 @@ export function AuthFlowView({
                               )
                             }
                             required
+                            placeholder="ADMIN001"
                             className="mt-1 h-11 w-full rounded-lg border border-slate-300 bg-white px-3.5 font-mono text-sm font-semibold uppercase text-[#0B1324] focus:border-[#0F766E] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                            Display Name
-                          </label>
-                          <input
-                            type="text"
-                            value={adminFullName}
-                            onChange={(e) => setAdminFullName(e.target.value)}
-                            required
-                            className="mt-1 h-11 w-full rounded-lg border border-slate-300 bg-white px-3.5 text-sm text-[#0B1324] focus:border-[#0F766E] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                           />
                         </div>
                       </div>
 
                       <div>
-                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                          Master Admin Password
+                        <label
+                          htmlFor="setup-admin-password"
+                          className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
+                        >
+                          Password
                         </label>
                         <div className="relative mt-1">
                           <input
+                            id="setup-admin-password"
                             type={showAdminPassword ? 'text' : 'password'}
                             value={adminPassword}
                             onChange={(e) => setAdminPassword(e.target.value)}
                             required
-                            placeholder="Min 8 chars, upper, lower & number"
+                            placeholder="Min 10 chars, upper, lower & number"
                             className="h-11 w-full rounded-lg border border-slate-300 bg-white pl-3.5 pr-11 text-sm text-[#0B1324] focus:border-[#0F766E] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                           />
                           <button
@@ -1216,121 +671,96 @@ export function AuthFlowView({
                             className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
                             aria-label="Toggle password visibility"
                           >
-                            {showAdminPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                            {showAdminPassword ? (
+                              <EyeOff className="h-4 w-4" />
+                            ) : (
+                              <Eye className="h-4 w-4" />
+                            )}
                           </button>
                         </div>
                       </div>
 
                       <div>
-                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                        <label
+                          htmlFor="setup-admin-confirm"
+                          className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
+                        >
                           Confirm Password
                         </label>
                         <input
+                          id="setup-admin-confirm"
                           type={showAdminPassword ? 'text' : 'password'}
                           value={adminConfirm}
                           onChange={(e) => setAdminConfirm(e.target.value)}
                           required
+                          placeholder="Re-enter password"
                           className="mt-1 h-11 w-full rounded-lg border border-slate-300 bg-white px-3.5 text-sm text-[#0B1324] focus:border-[#0F766E] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                         />
                       </div>
 
-                      {/* Optional Initial Opening Balances */}
+                      {/* Optional Opening Balance for Administrator */}
                       <div className="rounded-lg border border-slate-200 bg-[#F7F7F5] dark:border-slate-800 dark:bg-slate-900">
                         <button
                           type="button"
-                          onClick={() => setShowOpeningBalances((v) => !v)}
+                          onClick={() => setShowOpeningBalance((v) => !v)}
                           className="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-semibold text-[#0B1324] dark:text-slate-100"
                         >
-                          <span>Optional Initial Member Opening Balances (BDT)</span>
-                          {showOpeningBalances ? (
+                          <span>Optional Opening Balance (BDT)</span>
+                          {showOpeningBalance ? (
                             <ChevronUp className="h-4 w-4 text-slate-500" />
                           ) : (
                             <ChevronDown className="h-4 w-4 text-slate-500" />
                           )}
                         </button>
-                        {showOpeningBalances && (
-                          <div className="space-y-3 border-t border-slate-200 p-3.5 text-xs dark:border-slate-800">
-                            {INITIAL_MEMBERS.map((uname) => {
-                              const draft = openingDrafts[uname];
-                              return (
-                                <div
-                                  key={uname}
-                                  className="space-y-2 rounded-md border border-slate-200 bg-white p-2.5 dark:border-slate-800 dark:bg-slate-950"
+                        {showOpeningBalance && (
+                          <div className="space-y-2.5 border-t border-slate-200 p-3.5 text-xs dark:border-slate-800">
+                            <label className="flex items-center justify-between font-semibold text-[#0B1324] dark:text-slate-200">
+                              <span>Include Admin Opening Balance</span>
+                              <input
+                                type="checkbox"
+                                checked={openingEnabled}
+                                onChange={(e) => setOpeningEnabled(e.target.checked)}
+                                className="h-4 w-4 rounded border-slate-300 text-[#0F766E]"
+                              />
+                            </label>
+                            {openingEnabled && (
+                              <div className="grid grid-cols-2 gap-2">
+                                <select
+                                  value={openingDirection}
+                                  onChange={(e) =>
+                                    setOpeningDirection(
+                                      e.target.value as 'RECEIVABLE' | 'PAYABLE'
+                                    )
+                                  }
+                                  className="h-9 rounded border border-slate-300 bg-white px-2 text-xs dark:border-slate-700 dark:bg-slate-950"
                                 >
-                                  <label className="flex items-center justify-between font-mono font-semibold">
-                                    <span>{uname}</span>
-                                    <input
-                                      type="checkbox"
-                                      checked={draft.enabled}
-                                      onChange={(e) =>
-                                        setOpeningDrafts((prev) => ({
-                                          ...prev,
-                                          [uname]: { ...prev[uname], enabled: e.target.checked },
-                                        }))
-                                      }
-                                      className="h-4 w-4 rounded border-slate-300 text-[#0F766E]"
-                                    />
-                                  </label>
-                                  {draft.enabled && (
-                                    <div className="grid grid-cols-2 gap-2">
-                                      <select
-                                        value={draft.direction}
-                                        onChange={(e) =>
-                                          setOpeningDrafts((prev) => ({
-                                            ...prev,
-                                            [uname]: {
-                                              ...prev[uname],
-                                              direction: e.target.value as 'RECEIVABLE' | 'PAYABLE',
-                                            },
-                                          }))
-                                        }
-                                        className="h-9 rounded border border-slate-300 bg-white px-2 text-xs dark:border-slate-700 dark:bg-slate-900"
-                                      >
-                                        <option value="RECEIVABLE">Receivable (+)</option>
-                                        <option value="PAYABLE">Payable (-)</option>
-                                      </select>
-                                      <input
-                                        type="number"
-                                        min="0"
-                                        step="0.01"
-                                        placeholder="Amount (৳)"
-                                        value={draft.amount}
-                                        onChange={(e) =>
-                                          setOpeningDrafts((prev) => ({
-                                            ...prev,
-                                            [uname]: { ...prev[uname], amount: e.target.value },
-                                          }))
-                                        }
-                                        className="h-9 rounded border border-slate-300 bg-white px-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-900"
-                                      />
-                                      <input
-                                        type="date"
-                                        value={draft.openingDate}
-                                        onChange={(e) =>
-                                          setOpeningDrafts((prev) => ({
-                                            ...prev,
-                                            [uname]: { ...prev[uname], openingDate: e.target.value },
-                                          }))
-                                        }
-                                        className="h-9 rounded border border-slate-300 bg-white px-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-900"
-                                      />
-                                      <input
-                                        type="text"
-                                        placeholder="Note"
-                                        value={draft.description}
-                                        onChange={(e) =>
-                                          setOpeningDrafts((prev) => ({
-                                            ...prev,
-                                            [uname]: { ...prev[uname], description: e.target.value },
-                                          }))
-                                        }
-                                        className="h-9 rounded border border-slate-300 bg-white px-2 text-xs dark:border-slate-700 dark:bg-slate-900"
-                                      />
-                                    </div>
-                                  )}
-                                </div>
-                              );
-                            })}
+                                  <option value="RECEIVABLE">Receivable (+)</option>
+                                  <option value="PAYABLE">Payable (-)</option>
+                                </select>
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="0.01"
+                                  placeholder="Amount (৳)"
+                                  value={openingAmount}
+                                  onChange={(e) => setOpeningAmount(e.target.value)}
+                                  className="h-9 rounded border border-slate-300 bg-white px-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                                />
+                                <input
+                                  type="date"
+                                  value={openingDate}
+                                  onChange={(e) => setOpeningDate(e.target.value)}
+                                  className="h-9 rounded border border-slate-300 bg-white px-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                                />
+                                <input
+                                  type="text"
+                                  placeholder="Description"
+                                  value={openingDescription}
+                                  onChange={(e) => setOpeningDescription(e.target.value)}
+                                  className="h-9 rounded border border-slate-300 bg-white px-2 text-xs dark:border-slate-700 dark:bg-slate-950"
+                                />
+                              </div>
+                            )}
                           </div>
                         )}
                       </div>
@@ -1341,80 +771,398 @@ export function AuthFlowView({
                         className="flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-[#0F766E] text-sm font-semibold text-white transition-colors hover:bg-[#0D625B] disabled:opacity-60"
                       >
                         <UserCheck className="h-4 w-4" />
-                        {authBusy ? 'Initializing Account...' : 'Create Master Admin & Sign In'}
+                        {authBusy ? 'Creating Admin Account...' : 'Create Admin Account'}
                       </button>
                     </form>
                   </div>
-                ) : (
-                  /* STEP 3B: WORKSPACE ALREADY LINKED & ADMIN INITIALIZED -> RETURN TO LOGIN */
-                  <div className="space-y-4">
-                    <div className="rounded-lg border border-teal-200 bg-teal-50/80 p-4 text-xs dark:border-teal-900 dark:bg-teal-950/40">
-                      <div className="flex items-center gap-2 font-semibold text-[#0F766E] dark:text-[#14B8A6]">
-                        <CheckCircle2 className="h-4 w-4" />
-                        Master Database Linked &amp; Ready
+                )}
+
+                {wizardStep === 3 && (
+                  <div className="space-y-5">
+                    <div className="flex items-center gap-3">
+                      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-teal-50 text-[#0F766E] dark:bg-teal-950/60 dark:text-[#14B8A6]">
+                        <Sparkles className="h-5 w-5" />
                       </div>
-                      <p className="mt-1.5 text-slate-600 dark:text-slate-300">
-                        Spreadsheet &ldquo;{inspection.spreadsheetTitle}&rdquo; is connected to the
-                        server runtime and Master Admin ({inspection.availableUsernames.join(', ')})
-                        is active. Members can now log in directly using their Login ID and password.
-                      </p>
-                      <div className="mt-3 flex flex-wrap items-center gap-3">
-                        <button
-                          type="button"
-                          onClick={handleCopyId}
-                          className="inline-flex items-center gap-1 font-mono text-[11px] font-semibold text-[#0F766E] hover:underline dark:text-[#14B8A6]"
-                        >
-                          {copiedId ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
-                          Copy Spreadsheet ID
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setInspection(null)}
-                          className="text-[11px] font-semibold text-slate-600 hover:underline dark:text-slate-400"
-                        >
-                          Switch Spreadsheet
-                        </button>
+                      <div>
+                        <h2 className="font-display text-xl font-bold text-[#0B1324] dark:text-slate-100">
+                          Setup Complete
+                        </h2>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          THE MESS is initialized and ready for secure member and admin access.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="space-y-2.5 rounded-xl border border-slate-200 bg-[#F7F7F5] p-4 text-xs dark:border-slate-800 dark:bg-slate-900">
+                      <div className="flex items-center gap-2.5 font-semibold text-[#0B1324] dark:text-slate-100">
+                        <CheckCircle2 className="h-4 w-4 shrink-0 text-[#0F766E] dark:text-[#14B8A6]" />
+                        <span>Database created successfully</span>
+                      </div>
+                      <div className="flex items-center gap-2.5 font-semibold text-[#0B1324] dark:text-slate-100">
+                        <CheckCircle2 className="h-4 w-4 shrink-0 text-[#0F766E] dark:text-[#14B8A6]" />
+                        <span>
+                          Admin account created successfully (
+                          <span className="font-mono">
+                            {createdAdminSummary?.loginId || adminLoginId}
+                          </span>
+                          )
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2.5 font-semibold text-[#0B1324] dark:text-slate-100">
+                        <CheckCircle2 className="h-4 w-4 shrink-0 text-[#0F766E] dark:text-[#14B8A6]" />
+                        <span>Login page ready</span>
                       </div>
                     </div>
 
                     <button
                       type="button"
-                      onClick={() => setViewMode('login')}
-                      className="flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-[#0B1324] text-sm font-semibold text-white hover:bg-[#16223C] dark:bg-[#0F766E]"
+                      onClick={handleGoToLogin}
+                      className="flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-[#0B1324] text-sm font-semibold text-white transition-colors hover:bg-[#16223C] dark:bg-[#0F766E] dark:hover:bg-[#0D625B]"
                     >
-                      Proceed to Member Login
+                      Go to Login
                       <ArrowRight className="h-4 w-4" />
                     </button>
                   </div>
+                )}
+              </div>
+            ) : pendingRotationUser ? (
+              /* MANDATORY FIRST-LOGIN PASSWORD CHANGE */
+              <div>
+                <div className="rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-950 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
+                  First-login security requirement: change your password before accessing THE MESS.
+                </div>
+                <h2 className="mt-4 font-display text-xl font-bold text-[#0B1324] dark:text-slate-100">
+                  Change Password Required
+                </h2>
+                <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400">
+                  <span className="font-semibold text-[#0B1324] dark:text-slate-200">
+                    {pendingRotationUser.fullName}
+                  </span>{' '}
+                  <span className="font-mono text-xs text-slate-500">
+                    ({pendingRotationUser.loginId} · {pendingRotationUser.memberId})
+                  </span>{' '}
+                  must set a new personal password (min 10 characters).
+                </p>
+
+                {authError && (
+                  <div className="mt-4 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700 dark:border-red-900 dark:bg-red-950/50 dark:text-red-300">
+                    {authError}
+                  </div>
+                )}
+
+                <form onSubmit={handleMandatoryRotation} className="mt-5 space-y-4">
+                  <div>
+                    <label
+                      htmlFor="rot-current-pwd"
+                      className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
+                    >
+                      Current Password
+                    </label>
+                    <div className="relative mt-1.5">
+                      <input
+                        id="rot-current-pwd"
+                        type={showRotCurrent ? 'text' : 'password'}
+                        value={rotCurrent}
+                        onChange={(e) => setRotCurrent(e.target.value)}
+                        required
+                        autoComplete="current-password"
+                        placeholder="Enter current / temporary password"
+                        className="h-11 w-full rounded-lg border border-slate-300 bg-white pl-3.5 pr-10 text-sm text-[#0B1324] focus:border-[#0F766E] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowRotCurrent((v) => !v)}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                        aria-label="Toggle current password visibility"
+                      >
+                        {showRotCurrent ? (
+                          <EyeOff className="h-4 w-4" />
+                        ) : (
+                          <Eye className="h-4 w-4" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="rot-new-pwd"
+                      className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
+                    >
+                      New Password
+                    </label>
+                    <div className="relative mt-1.5">
+                      <input
+                        id="rot-new-pwd"
+                        type={showRotNext ? 'text' : 'password'}
+                        value={rotNext}
+                        onChange={(e) => setRotNext(e.target.value)}
+                        required
+                        autoComplete="new-password"
+                        placeholder="Min 10 chars, upper, lower & number"
+                        className="h-11 w-full rounded-lg border border-slate-300 bg-white pl-3.5 pr-10 text-sm text-[#0B1324] focus:border-[#0F766E] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowRotNext((v) => !v)}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                        aria-label="Toggle new password visibility"
+                      >
+                        {showRotNext ? (
+                          <EyeOff className="h-4 w-4" />
+                        ) : (
+                          <Eye className="h-4 w-4" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="rot-confirm-pwd"
+                      className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
+                    >
+                      Confirm New Password
+                    </label>
+                    <input
+                      id="rot-confirm-pwd"
+                      type={showRotNext ? 'text' : 'password'}
+                      value={rotConfirm}
+                      onChange={(e) => setRotConfirm(e.target.value)}
+                      required
+                      autoComplete="new-password"
+                      placeholder="Re-enter new password"
+                      className="mt-1.5 h-11 w-full rounded-lg border border-slate-300 bg-white px-3.5 text-sm text-[#0B1324] focus:border-[#0F766E] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={authBusy}
+                    className="h-11 w-full rounded-lg bg-[#0F766E] text-sm font-semibold text-white transition-colors hover:bg-[#0D625B] disabled:opacity-60"
+                  >
+                    {authBusy ? 'Saving New Password...' : 'Save Password & Enter Dashboard'}
+                  </button>
+                </form>
+              </div>
+            ) : (
+              /* PRIMARY LOGIN SCREEN */
+              <div>
+                <div>
+                  <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#0F766E] dark:text-[#14B8A6]">
+                    Member &amp; Administrator Access
+                  </div>
+                  <h2 className="mt-1 font-display text-2xl font-bold tracking-tight text-[#0B1324] dark:text-slate-100">
+                    Sign in to THE MESS
+                  </h2>
+                  <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400">
+                    Enter your assigned Login ID and password. Email addresses are used solely for
+                    monthly statement delivery.
+                  </p>
+                </div>
+
+                {workspaceStatus?.maintenanceMode && (
+                  <div className="mt-4 flex items-start gap-2.5 rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700 dark:text-amber-400" />
+                    <div>
+                      <div className="font-semibold">Maintenance Mode Active</div>
+                      <div className="mt-0.5 opacity-90">
+                        {workspaceStatus.maintenanceMessage ||
+                          'System is under scheduled maintenance. Only the Administrator may sign in.'}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {sessionNotice && !authError && (
+                  <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
+                    {sessionNotice}
+                  </div>
+                )}
+
+                {authNotice && (
+                  <div className="mt-4 rounded-lg border border-teal-200 bg-teal-50 px-3.5 py-2.5 text-xs font-medium text-[#0F766E] dark:border-teal-900 dark:bg-teal-950/50 dark:text-[#14B8A6]">
+                    {authNotice}
+                  </div>
+                )}
+
+                {authError && (
+                  <div className="mt-4 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700 dark:border-red-900 dark:bg-red-950/50 dark:text-red-300">
+                    {authError}
+                  </div>
+                )}
+
+                {authTab === 'signin' ? (
+                  <form onSubmit={handleSignIn} className="mt-5 space-y-4">
+                    <div>
+                      <label
+                        htmlFor="mess-login-id"
+                        className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
+                      >
+                        Login ID
+                      </label>
+                      <input
+                        id="mess-login-id"
+                        type="text"
+                        value={loginId}
+                        onChange={(e) => setLoginId(e.target.value.toUpperCase())}
+                        placeholder="e.g., ADMIN001 or SALMAN001"
+                        autoComplete="username"
+                        required
+                        className="mt-1.5 h-11 w-full rounded-lg border border-slate-300 bg-white px-3.5 font-mono text-sm font-semibold uppercase tracking-wide text-[#0B1324] placeholder:font-normal placeholder:normal-case placeholder:tracking-normal placeholder:text-slate-400 focus:border-[#0F766E] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                      />
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="mess-login-pwd"
+                        className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
+                      >
+                        Password
+                      </label>
+                      <div className="relative mt-1.5">
+                        <input
+                          id="mess-login-pwd"
+                          type={showPassword ? 'text' : 'password'}
+                          value={password}
+                          onChange={(e) => setPassword(e.target.value)}
+                          required
+                          autoComplete="current-password"
+                          placeholder="Enter your password"
+                          className="h-11 w-full rounded-lg border border-slate-300 bg-white pl-3.5 pr-11 text-sm text-[#0B1324] focus:border-[#0F766E] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowPassword((v) => !v)}
+                          className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                          aria-label={showPassword ? 'Hide password' : 'Show password'}
+                        >
+                          {showPassword ? (
+                            <EyeOff className="h-4 w-4" />
+                          ) : (
+                            <Eye className="h-4 w-4" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <label className="inline-flex min-h-[36px] cursor-pointer items-center gap-2 text-slate-600 dark:text-slate-400">
+                        <input
+                          type="checkbox"
+                          checked={rememberLoginId}
+                          onChange={(e) => setRememberLoginId(e.target.checked)}
+                          className="h-4 w-4 rounded border-slate-300 text-[#0F766E] focus:ring-[#0F766E]"
+                        />
+                        Remember Login ID
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAuthTab('reset');
+                          setAuthError(null);
+                        }}
+                        className="font-medium text-[#0F766E] hover:underline dark:text-[#14B8A6]"
+                      >
+                        Have a one-time code?
+                      </button>
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={authBusy}
+                      className="flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-[#0B1324] text-sm font-semibold text-white transition-colors hover:bg-[#16223C] disabled:opacity-60 dark:bg-[#0F766E] dark:hover:bg-[#0D625B]"
+                    >
+                      {authBusy ? 'Verifying Credentials...' : 'Sign In'}
+                      <ArrowRight className="h-4 w-4" />
+                    </button>
+                  </form>
+                ) : (
+                  <form onSubmit={handleResetPassword} className="mt-5 space-y-4">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                        Login ID
+                      </label>
+                      <input
+                        type="text"
+                        value={loginId}
+                        onChange={(e) => setLoginId(e.target.value.toUpperCase())}
+                        placeholder="e.g., SALMAN001"
+                        required
+                        className="mt-1.5 h-11 w-full rounded-lg border border-slate-300 bg-white px-3.5 font-mono text-sm uppercase text-[#0B1324] focus:border-[#0F766E] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                        One-Time Code (from Administrator)
+                      </label>
+                      <input
+                        type="text"
+                        value={resetCode}
+                        onChange={(e) => setResetCode(e.target.value.toUpperCase())}
+                        required
+                        placeholder="10-character code"
+                        className="mt-1.5 h-11 w-full rounded-lg border border-slate-300 bg-white px-3.5 font-mono text-sm uppercase tracking-widest text-[#0B1324] focus:border-[#0F766E] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                        New Strong Password
+                      </label>
+                      <div className="relative mt-1.5">
+                        <input
+                          type={showResetPwd ? 'text' : 'password'}
+                          value={resetNewPwd}
+                          onChange={(e) => setResetNewPwd(e.target.value)}
+                          required
+                          placeholder="Min 10 chars, upper, lower & number"
+                          className="h-11 w-full rounded-lg border border-slate-300 bg-white pl-3.5 pr-11 text-sm text-[#0B1324] focus:border-[#0F766E] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowResetPwd((v) => !v)}
+                          className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                          aria-label="Toggle new password visibility"
+                        >
+                          {showResetPwd ? (
+                            <EyeOff className="h-4 w-4" />
+                          ) : (
+                            <Eye className="h-4 w-4" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between text-xs">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAuthTab('signin');
+                          setAuthError(null);
+                        }}
+                        className="font-medium text-slate-600 hover:text-[#0B1324] dark:text-slate-400 dark:hover:text-white"
+                      >
+                        Back to Login ID &amp; Password
+                      </button>
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={authBusy}
+                      className="flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-[#0F766E] text-sm font-semibold text-white transition-colors hover:bg-[#0D625B] disabled:opacity-60"
+                    >
+                      <KeyRound className="h-4 w-4" />
+                      {authBusy ? 'Activating Account...' : 'Activate Account & Set Password'}
+                    </button>
+                  </form>
                 )}
               </div>
             )}
           </div>
         </div>
       </main>
-
-      <ConfirmDialog
-        open={Boolean(confirmState?.open)}
-        title={confirmState?.title || ''}
-        targetTab={confirmState?.targetTab || ''}
-        description={confirmState?.description || ''}
-        details={confirmState?.details || []}
-        confirmLabel={confirmState?.confirmLabel || 'Confirm'}
-        busy={dbBusy || authBusy}
-        onConfirm={async () => {
-          if (!confirmState) return;
-          try {
-            await confirmState.action();
-            setConfirmState(null);
-          } catch (err) {
-            setConfirmState(null);
-            const msg = err instanceof Error ? err.message : 'Operation failed.';
-            if (!inspection || !inspection.schemaComplete) setDbError(msg);
-            else setAuthError(msg);
-          }
-        }}
-        onCancel={() => setConfirmState(null)}
-      />
     </div>
   );
 }

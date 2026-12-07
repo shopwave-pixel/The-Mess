@@ -1,8 +1,11 @@
 import crypto from 'crypto';
 import {
+  handleLocalSheetsRequest,
+  LOCAL_WORKSPACE_TOKEN,
+} from './localWorkbook.ts';
+import {
   DATABASE_SHEETS,
   DEFAULT_MEMBER_PERMISSIONS,
-  INITIAL_MEMBERS,
   MASTER_ADMIN_PERMISSIONS,
   PERMISSION_DEFINITIONS,
   type AccountStatus,
@@ -121,7 +124,7 @@ export function getDhakaClock(): { todayDate: string; tomorrowDate: string; dhak
 export function defaultSettings(): MessSettings {
   const { todayDate } = getDhakaClock();
   return {
-    brandName: 'MRINAL MESS',
+    brandName: 'THE MESS',
     currency: 'BDT',
     activeMonth: todayDate.slice(0, 7),
     lunchCutoffTime: '10:00',
@@ -151,7 +154,7 @@ export function defaultSettings(): MessSettings {
     dailyEmailQuota: 100,
     maintenanceMode: false,
     maintenanceMessage:
-      'System is undergoing scheduled maintenance by Master Admin. Please try again shortly.',
+      'System is undergoing scheduled maintenance by the Administrator. Please try again shortly.',
   };
 }
 
@@ -160,6 +163,14 @@ export async function sheetsFetch<T>(
   path: string,
   options: RequestInit = {}
 ): Promise<T> {
+  if (googleToken === LOCAL_WORKSPACE_TOKEN) {
+    try {
+      return await handleLocalSheetsRequest<T>(path, options);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Local workspace storage error.';
+      throw new SheetsApiError(msg, msg.includes('not found') ? 404 : 500);
+    }
+  }
   const res = await fetch(`${SHEETS_BASE}${path}`, {
     ...options,
     headers: {
@@ -257,63 +268,6 @@ export function buildSeedSheetRows(): Record<DatabaseSheetName, string[][]> {
         'finalBalance',
         'settlementStatus',
       ],
-      [
-        'MEM-001',
-        'MRINAL',
-        'Mrinal',
-        '',
-        '',
-        '',
-        'MASTER_ADMIN',
-        'ACTIVE',
-        now.slice(0, 10),
-        'SYSTEM',
-        now,
-        'SYSTEM',
-        now,
-        'ACTIVE',
-        '',
-        '',
-        '',
-      ],
-      [
-        'MEM-002',
-        'SALMAN',
-        'Salman',
-        '',
-        '',
-        '',
-        'MEMBER',
-        'ACTIVE',
-        now.slice(0, 10),
-        'SYSTEM',
-        now,
-        'SYSTEM',
-        now,
-        'ACTIVE',
-        '',
-        '',
-        '',
-      ],
-      [
-        'MEM-003',
-        'SAJIB',
-        'Sajib',
-        '',
-        '',
-        '',
-        'MEMBER',
-        'ACTIVE',
-        now.slice(0, 10),
-        'SYSTEM',
-        now,
-        'SYSTEM',
-        now,
-        'ACTIVE',
-        '',
-        '',
-        '',
-      ],
     ],
     DEPOSITS: [
       [
@@ -395,18 +349,7 @@ export function buildSeedSheetRows(): Record<DatabaseSheetName, string[][]> {
         'updatedAt',
       ],
     ],
-    PERMISSIONS: [
-      permHeaders,
-      ['MRINAL', ...PERMISSION_DEFINITIONS.map(() => 'TRUE')],
-      [
-        'SALMAN',
-        ...PERMISSION_DEFINITIONS.map((p) => (DEFAULT_MEMBER_PERMISSIONS[p.key] ? 'TRUE' : 'FALSE')),
-      ],
-      [
-        'SAJIB',
-        ...PERMISSION_DEFINITIONS.map((p) => (DEFAULT_MEMBER_PERMISSIONS[p.key] ? 'TRUE' : 'FALSE')),
-      ],
-    ],
+    PERMISSIONS: [permHeaders],
     SETTINGS: [
       ['key', 'value', 'updatedBy', 'updatedAt'],
       ['brandName', s.brandName, 'SYSTEM', now],
@@ -536,15 +479,15 @@ export function buildSeedSheetRows(): Record<DatabaseSheetName, string[][]> {
 }
 
 /**
- * Automatically creates a brand-new Google Spreadsheet named "MRINAL MESS — MASTER DATABASE"
- * containing all 10 normalized database sheets with frozen header rows.
+ * Automatically creates a brand-new database named "THE MESS — MEAL 2027 DATABASE"
+ * containing all 18 normalized database sheets with frozen header rows.
  */
 export async function createMasterSpreadsheet(googleToken: string): Promise<SpreadsheetInspection> {
   const created = await sheetsFetch<SpreadsheetMetadata>(googleToken, '', {
     method: 'POST',
     body: JSON.stringify({
       properties: {
-        title: 'MRINAL MESS — MASTER DATABASE',
+        title: 'THE MESS — MEAL 2027 DATABASE',
         locale: 'en_US',
         timeZone: 'Asia/Dhaka',
       },
@@ -766,7 +709,7 @@ export function parseUsers(rows: string[][]): StoredUserRecord[] {
     if (!username) continue;
     const roleRaw = String(r[3] || '').trim().toUpperCase();
     const role: UserRole =
-      username === 'MRINAL' || roleRaw === 'MASTER_ADMIN' ? 'MASTER_ADMIN' : 'MEMBER';
+      roleRaw === 'MASTER_ADMIN' || username === 'MRINAL' ? 'MASTER_ADMIN' : 'MEMBER';
     const statusRaw = String(r[4] || '').trim().toUpperCase();
     const passwordHash = String(r[5] || '').trim();
     const mustChangePassword = String(r[6] || '').trim().toLowerCase() === 'true';
@@ -781,7 +724,7 @@ export function parseUsers(rows: string[][]): StoredUserRecord[] {
       .replace(/[^A-Z0-9_-]/g, '');
 
     let status: AccountStatus = 'UNCLAIMED';
-    if (username !== 'MRINAL' && statusRaw === 'INACTIVE') {
+    if (role !== 'MASTER_ADMIN' && statusRaw === 'INACTIVE') {
       status = 'INACTIVE';
     } else if (lockedUntil && new Date(lockedUntil).getTime() > Date.now()) {
       status = 'LOCKED';
@@ -822,18 +765,18 @@ export function parseMembers(rows: string[][]): (MemberProfile & { rowNumber: nu
     if (!username) continue;
     const roleRaw = String(r[6] || '').trim().toUpperCase();
     const role: UserRole =
-      username === 'MRINAL' || roleRaw === 'MASTER_ADMIN' ? 'MASTER_ADMIN' : 'MEMBER';
+      roleRaw === 'MASTER_ADMIN' || username === 'MRINAL' ? 'MASTER_ADMIN' : 'MEMBER';
     const statusRaw = String(r[7] || '').trim().toUpperCase();
     const rawLifecycle = String(r[13] || '').trim().toUpperCase();
     let lifecycleState: MemberLifecycleState = 'ACTIVE';
-    if (username !== 'MRINAL') {
+    if (role !== 'MASTER_ADMIN') {
       if (rawLifecycle === 'EXITED') lifecycleState = 'EXITED';
       else if (rawLifecycle === 'SUSPENDED' || (!rawLifecycle && statusRaw === 'INACTIVE')) {
         lifecycleState = 'SUSPENDED';
       }
     }
     const status: 'ACTIVE' | 'INACTIVE' =
-      username === 'MRINAL'
+      role === 'MASTER_ADMIN'
         ? 'ACTIVE'
         : lifecycleState !== 'ACTIVE' || statusRaw === 'INACTIVE'
         ? 'INACTIVE'
@@ -913,17 +856,17 @@ export async function inspectSpreadsheet(
 
   const users = parseUsers(rowsOf('USERS'));
   const members = parseMembers(rowsOf('MEMBERS'));
-  const mrinal = users.find((u) => u.username === 'MRINAL');
-  const hasAdminAccount = Boolean(mrinal && mrinal.passwordHash.startsWith('scrypt:'));
+  const adminAccount = users.find((u) => u.role === 'MASTER_ADMIN' && u.passwordHash.startsWith('scrypt:'));
+  const hasAdminAccount = Boolean(adminAccount);
   const schemaComplete = DATABASE_SHEETS.every((n) => sheets[n].exists);
 
-  const usernameSet = new Set<string>(INITIAL_MEMBERS);
+  const usernameSet = new Set<string>();
   members.forEach((m) => usernameSet.add(m.username));
   users.forEach((u) => usernameSet.add(u.username));
 
   return {
     spreadsheetId,
-    spreadsheetTitle: meta.properties?.title || 'MRINAL MESS — MASTER DATABASE',
+    spreadsheetTitle: meta.properties?.title || 'THE MESS — MEAL 2027 DATABASE',
     spreadsheetUrl:
       meta.spreadsheetUrl || `https://docs.google.com/spreadsheets/d/${spreadsheetId}`,
     sheets,
@@ -1004,7 +947,7 @@ export async function upsertMemberProfile(
   existingRowNumber?: number
 ): Promise<void> {
   const lifecycleState: MemberLifecycleState =
-    rec.username === 'MRINAL'
+    rec.role === 'MASTER_ADMIN' || rec.username === 'MRINAL'
       ? 'ACTIVE'
       : rec.lifecycleState || (rec.status === 'INACTIVE' ? 'SUSPENDED' : 'ACTIVE');
   const values = [
@@ -1048,20 +991,32 @@ export async function readAllPermissions(
   googleToken: string,
   spreadsheetId: string
 ): Promise<Record<string, PermissionMap>> {
-  const map: Record<string, PermissionMap> = {
-    MRINAL: { ...MASTER_ADMIN_PERMISSIONS },
-  };
+  const map: Record<string, PermissionMap> = {};
   try {
-    const res = await sheetsFetch<{ values?: string[][] }>(
-      googleToken,
-      `/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(`'PERMISSIONS'!A1:Z`)}`
+    const [permRes, users] = await Promise.all([
+      sheetsFetch<{ values?: string[][] }>(
+        googleToken,
+        `/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(`'PERMISSIONS'!A1:Z`)}`
+      ),
+      readUsers(googleToken, spreadsheetId).catch(() => []),
+    ]);
+    const masterUsernames = new Set(
+      users.filter((u) => u.role === 'MASTER_ADMIN').map((u) => u.username)
     );
-    const rows = res.values || [];
+    masterUsernames.forEach((uname) => {
+      map[uname] = { ...MASTER_ADMIN_PERMISSIONS };
+    });
+
+    const rows = permRes.values || [];
     if (rows.length <= 1) return map;
     const headers = rows[0].map((h) => String(h || '').trim());
     for (let r = 1; r < rows.length; r++) {
       const uname = normalizeUsername(rows[r]?.[0]);
-      if (!uname || uname === 'MRINAL') continue;
+      if (!uname) continue;
+      if (masterUsernames.has(uname) || uname === 'MRINAL') {
+        map[uname] = { ...MASTER_ADMIN_PERMISSIONS };
+        continue;
+      }
       const p: PermissionMap = { ...DEFAULT_MEMBER_PERMISSIONS };
       for (let c = 1; c < headers.length; c++) {
         const key = headers[c] as PermissionKey;
@@ -1082,26 +1037,35 @@ export async function saveMemberPermissions(
   updates: Partial<PermissionMap>
 ): Promise<PermissionMap> {
   const uname = normalizeUsername(targetUsername);
-  if (uname === 'MRINAL') {
-    throw new SheetsApiError('MRINAL Master Admin privileges cannot be modified.', 403);
+  const [members, users, allPerms] = await Promise.all([
+    readMembers(googleToken, spreadsheetId),
+    readUsers(googleToken, spreadsheetId).catch(() => []),
+    readAllPermissions(googleToken, spreadsheetId),
+  ]);
+  const masterSet = new Set(
+    [
+      ...users.filter((u) => u.role === 'MASTER_ADMIN').map((u) => u.username),
+      ...members.filter((m) => m.role === 'MASTER_ADMIN').map((m) => m.username),
+    ].filter(Boolean)
+  );
+  if (uname === 'MRINAL' || masterSet.has(uname)) {
+    throw new SheetsApiError('Administrator privileges cannot be modified.', 403);
   }
 
-  const allPerms = await readAllPermissions(googleToken, spreadsheetId);
   const current = allPerms[uname] || { ...DEFAULT_MEMBER_PERMISSIONS };
   const updated: PermissionMap = { ...current };
   PERMISSION_DEFINITIONS.forEach((def) => {
     if (def.key in updates) updated[def.key] = Boolean(updates[def.key]);
   });
 
-  const members = await readMembers(googleToken, spreadsheetId);
-  const names = Array.from(new Set(['MRINAL', ...members.map((m) => m.username), uname]));
+  const names = Array.from(new Set([...masterSet, ...members.map((m) => m.username), uname]));
 
   const headers = ['username', ...PERMISSION_DEFINITIONS.map((p) => p.key)];
   const rows = [
     headers,
     ...names.map((name) => {
       const permObj =
-        name === 'MRINAL'
+        masterSet.has(name) || name === 'MRINAL'
           ? MASTER_ADMIN_PERMISSIONS
           : name === uname
           ? updated
@@ -1265,7 +1229,7 @@ export async function saveSettings(
     [
       'maintenanceMessage',
       settings.maintenanceMessage ||
-        'System is undergoing scheduled maintenance by Master Admin. Please try again shortly.',
+        'System is undergoing scheduled maintenance by the Administrator. Please try again shortly.',
       actor,
       now,
     ],
@@ -1352,7 +1316,7 @@ export async function readAllMessData(
   googleToken: string,
   spreadsheetId: string,
   monthFilter: string,
-  viewerUsername = 'MRINAL'
+  viewerUsername = '__SYSTEM_ADMIN__'
 ): Promise<MessDashboardData> {
   const inspection = await inspectSpreadsheet(googleToken, spreadsheetId);
   const ranges = [
@@ -1669,7 +1633,11 @@ export async function readAllMessData(
       const status: DisputeStatus =
         stRaw === 'APPROVED' || stRaw === 'REJECTED' ? stRaw : 'PENDING';
       const username = normalizeUsername(r[5]);
-      if (viewerUsername !== 'MRINAL' && username !== viewerUsername) return null;
+      const isViewerAdmin =
+        viewerUsername === '__SYSTEM_ADMIN__' ||
+        viewerUsername === 'MRINAL' ||
+        users.some((u) => u.username === viewerUsername && u.role === 'MASTER_ADMIN');
+      if (!isViewerAdmin && username !== viewerUsername) return null;
       return {
         disputeId: String(r[0]),
         rowNumber: idx + 2,

@@ -1,7 +1,7 @@
 /**
- * MRINAL MESS — Auth.gs
+ * THE MESS — MEAL 2027 · Auth.gs
  * Salted stretched SHA-256 hashing, CacheService random sessions, login attempt protection,
- * member creation/editing, one-time reset codes, and LOGIN_HISTORY auditing.
+ * Setup Wizard Step 2 Admin creation, mandatory first-login password rotation, and LOGIN_HISTORY auditing.
  */
 
 function hashPasswordGAS_(password, saltHex) {
@@ -25,7 +25,7 @@ function verifyPasswordGAS_(password, storedHash) {
 }
 
 function validatePasswordStrength_(pwd) {
-  if (!pwd || pwd.length < 8) return 'Password must be at least 8 characters long.';
+  if (!pwd || pwd.length < 10) return 'Password must be at least 10 characters long.';
   if (!/[A-Z]/.test(pwd)) return 'Password must include at least one uppercase letter.';
   if (!/[a-z]/.test(pwd)) return 'Password must include at least one lowercase letter.';
   if (!/\d/.test(pwd)) return 'Password must include at least one number.';
@@ -86,13 +86,24 @@ function generateStrongTempPasswordGAS_(length) {
 function revokeAllUserSessionsGAS_(username) {
   var uname = String(username || '').trim().toUpperCase();
   if (!uname) return;
-  CacheService.getScriptCache().put('MESS_REVOKED_' + uname, String(Date.now()), 21600);
+  var cache = CacheService.getScriptCache();
+  var latestIssued = Number(cache.get('MESS_LATEST_IAT_' + uname) || 0);
+  var prevRevoked = Number(cache.get('MESS_REVOKED_' + uname) || 0);
+  var cutoff = Math.max(Date.now(), latestIssued, prevRevoked);
+  cache.put('MESS_REVOKED_' + uname, String(cutoff), 21600);
 }
 
 function createSession_(userObj, ttlMinutes) {
   var token = Utilities.getUuid() + '-' + Utilities.getUuid();
-  var now = Date.now();
-  var expiresAt = now + Math.max(15, ttlMinutes) * 60 * 1000;
+  var cache = CacheService.getScriptCache();
+  var uname = String(userObj.username || '').trim().toUpperCase();
+  var revokedCutoff = uname ? Number(cache.get('MESS_REVOKED_' + uname) || 0) : 0;
+  var latestIssued = uname ? Number(cache.get('MESS_LATEST_IAT_' + uname) || 0) : 0;
+  var now = Math.max(Date.now(), revokedCutoff + 1, latestIssued + 1);
+  if (uname) {
+    cache.put('MESS_LATEST_IAT_' + uname, String(now), 21600);
+  }
+  var expiresAt = Date.now() + Math.max(15, ttlMinutes) * 60 * 1000;
   var payload = JSON.stringify({
     userId: userObj.userId,
     memberId: userObj.memberId,
@@ -102,7 +113,7 @@ function createSession_(userObj, ttlMinutes) {
     issuedAt: now,
     expiresAt: expiresAt,
   });
-  CacheService.getScriptCache().put('MESS_SESS_' + token, payload, Math.min(21600, Math.max(300, ttlMinutes * 60)));
+  cache.put('MESS_SESS_' + token, payload, Math.min(21600, Math.max(300, ttlMinutes * 60)));
   return { token: token, expiresAt: expiresAt };
 }
 
@@ -123,23 +134,25 @@ function requireSession_(token, allowDuringRotation) {
   }
 
   var ss = getSpreadsheet_();
-  if (!ss) throw new Error('Master Database is not initialized.');
+  if (!ss) throw new Error('Database is not initialized.');
   var usersRows = ss.getSheetByName(SHEET_NAMES.USERS).getDataRange().getValues();
   for (var i = 1; i < usersRows.length; i++) {
     if (String(usersRows[i][2]).trim().toUpperCase() === sess.username) {
+      var role = String(usersRows[i][3] || '').trim().toUpperCase() === 'MASTER_ADMIN' ? 'MASTER_ADMIN' : 'MEMBER';
       var status = String(usersRows[i][4]).trim().toUpperCase();
-      if (status === 'INACTIVE' || status === 'LOCKED') {
+      if (role !== 'MASTER_ADMIN' && (status === 'INACTIVE' || status === 'LOCKED')) {
         throw new Error('Account is inactive or locked.');
       }
       var sessMember = readAllMembers_().filter(function (m) { return m.username === sess.username; })[0];
-      if (sessMember && sess.username !== 'MRINAL') {
+      if (sessMember && role !== 'MASTER_ADMIN') {
         if (sessMember.lifecycleState === 'EXITED') {
           throw new Error('Member account is archived after mess exit. Historical records are preserved.');
         }
         if (sessMember.lifecycleState === 'SUSPENDED') {
-          throw new Error('Member account is temporarily suspended. Contact Master Admin (MRINAL).');
+          throw new Error('Member account is temporarily suspended. Contact the Administrator.');
         }
       }
+      sess.role = role;
       sess.mustChangePassword = String(usersRows[i][6]).trim().toLowerCase() === 'true';
       if (sess.mustChangePassword && !allowDuringRotation) {
         throw new Error('Password change required on first login before accessing workspace data.');
@@ -147,8 +160,8 @@ function requireSession_(token, allowDuringRotation) {
       sess.loginId = normalizeLoginIdGAS_(usersRows[i][16]) || sess.username;
       sess.permissions = getMemberPermissions_(sess.username);
       var curSettings = getSettings_();
-      if (curSettings.maintenanceMode && sess.username !== 'MRINAL') {
-        throw new Error(curSettings.maintenanceMessage || 'System is undergoing scheduled maintenance by Master Admin. Please try again shortly.');
+      if (curSettings.maintenanceMode && role !== 'MASTER_ADMIN') {
+        throw new Error(curSettings.maintenanceMessage || 'System is undergoing scheduled maintenance by the Administrator. Please try again shortly.');
       }
       return sess;
     }
@@ -156,49 +169,73 @@ function requireSession_(token, allowDuringRotation) {
   throw new Error('User record not found.');
 }
 
-function apiSetupMasterAdmin(adminPassword, customLoginId) {
-  var pwdErr = validatePasswordStrength_(adminPassword);
-  if (pwdErr) throw new Error(pwdErr);
-  var loginId = normalizeLoginIdGAS_(customLoginId || 'MRINAL001');
-  if (!loginId || loginId.length < 4) {
-    throw new Error('Admin Login ID must be at least 4 alphanumeric characters (e.g., MRINAL001).');
+/**
+ * Setup Wizard Step 2: Create the Administrator account (Member (Admin) · Administrator).
+ * Forces MUST_CHANGE_PASSWORD = true for first login, locks once complete, and returns ready state for Step 3.
+ */
+function apiSetupAdminAccount(payload) {
+  var ss = getSpreadsheet_();
+  if (!ss) {
+    throw new Error('Please complete Step 1 (Create Database) before creating the Admin account.');
   }
+  var adminDisplayName = String((payload && (payload.adminDisplayName || payload.fullName)) || '').trim().slice(0, 80);
+  var loginId = normalizeLoginIdGAS_((payload && payload.loginId) || '');
+  var password = String((payload && (payload.password || payload.adminPassword)) || '');
+  var confirmPassword = payload && payload.confirmPassword !== undefined ? String(payload.confirmPassword) : password;
 
-  var ss = initializeMasterDatabase_();
+  if (!adminDisplayName || adminDisplayName.length < 2) {
+    throw new Error('Admin Display Name is required (at least 2 characters).');
+  }
+  if (!loginId || loginId.length < 4) {
+    throw new Error('Admin Login ID must be at least 4 alphanumeric characters (e.g., ADMIN001).');
+  }
+  if (password !== confirmPassword) {
+    throw new Error('Password and Confirm Password do not match.');
+  }
+  var pwdErr = validatePasswordStrength_(password);
+  if (pwdErr) throw new Error(pwdErr);
+
   return withWriteLock_(function () {
-    var sheet = ss.getSheetByName(SHEET_NAMES.USERS);
-    var rows = sheet.getDataRange().getValues();
-    for (var i = 1; i < rows.length; i++) {
-      if (String(rows[i][2]).trim().toUpperCase() === 'MRINAL' && String(rows[i][5]).indexOf('sha256k$') === 0) {
-        throw new Error('Master Admin MRINAL is already configured.');
+    ensureAllTenSheets_(ss);
+    var uSheet = ss.getSheetByName(SHEET_NAMES.USERS);
+    var mSheet = ss.getSheetByName(SHEET_NAMES.MEMBERS);
+    var pSheet = ss.getSheetByName(SHEET_NAMES.PERMISSIONS);
+    var uRows = uSheet.getDataRange().getValues();
+    for (var i = 1; i < uRows.length; i++) {
+      if (String(uRows[i][3]).trim().toUpperCase() === 'MASTER_ADMIN' && String(uRows[i][5]).indexOf('sha256k$') === 0) {
+        throw new Error('Administrator account is already configured. Setup Wizard is locked.');
       }
     }
 
     var now = new Date().toISOString();
-    var adminHash = hashPasswordGAS_(adminPassword);
-    sheet.appendRow(['USR-001', 'MEM-001', 'MRINAL', 'MASTER_ADMIN', 'ACTIVE', adminHash, 'false', '0', '', now, '', '', 'SYSTEM', now, 'SYSTEM', now, loginId]);
-    sheet.appendRow(['USR-002', 'MEM-002', 'SALMAN', 'MEMBER', 'UNCLAIMED', '', 'true', '0', '', '', '', '', 'SYSTEM', now, 'SYSTEM', now, '']);
-    sheet.appendRow(['USR-003', 'MEM-003', 'SAJIB', 'MEMBER', 'UNCLAIMED', '', 'true', '0', '', '', '', '', 'SYSTEM', now, 'SYSTEM', now, '']);
+    var adminUsername = loginId.replace(/[^A-Z0-9_]/g, '') || 'ADMIN';
+    var adminHash = hashPasswordGAS_(password);
 
-    appendActivityLog_('MRINAL', 'SYSTEM', 'INITIALIZE_DATABASE', loginId, 'Created MRINAL MESS — MASTER DATABASE & Master Admin (' + loginId + ')', 'SUCCESS');
-    appendLoginHistory_(loginId + ' (MRINAL)', 'MASTER_ADMIN', 'SUCCESS', 'Initial Master Admin setup');
+    mSheet.appendRow([
+      'MEM-001', adminUsername, adminDisplayName, '', '', '',
+      'MASTER_ADMIN', 'ACTIVE', now.slice(0, 10), 'SYSTEM', now, adminUsername, now,
+      'ACTIVE', '', '', ''
+    ]);
+    uSheet.appendRow([
+      'USR-001', 'MEM-001', adminUsername, 'MASTER_ADMIN', 'ACTIVE', adminHash,
+      'true', '0', '', '', '', '', 'SYSTEM', now, adminUsername, now, loginId
+    ]);
+    pSheet.appendRow([adminUsername].concat(PERMISSION_KEYS.map(function () { return 'TRUE'; })));
 
-    var settings = getSettings_();
-    var sess = createSession_({ userId: 'USR-001', memberId: 'MEM-001', loginId: loginId, username: 'MRINAL', role: 'MASTER_ADMIN' }, settings.sessionTtlMinutes);
+    appendActivityLog_(
+      adminUsername,
+      'SYSTEM',
+      'INITIALIZE_ADMIN',
+      loginId,
+      'Initialized Administrator account (' + adminDisplayName + ' · ' + loginId + ') with MUST_CHANGE_PASSWORD=TRUE',
+      'SUCCESS'
+    );
+
     return {
       ok: true,
-      token: sess.token,
-      user: {
-        userId: 'USR-001',
-        memberId: 'MEM-001',
-        loginId: loginId,
-        username: 'MRINAL',
-        fullName: 'Mrinal',
-        role: 'MASTER_ADMIN',
-        mustChangePassword: false,
-        permissions: getMemberPermissions_('MRINAL'),
-        expiresAt: sess.expiresAt,
-      },
+      adminDisplayName: adminDisplayName,
+      loginId: loginId,
+      mustChangePassword: true,
     };
   });
 }
@@ -207,7 +244,7 @@ function apiLogin(loginIdInput, password) {
   var rawInput = String(loginIdInput || '').trim();
   if (!rawInput || !password) throw new Error('Login ID and password are required.');
   if (rawInput.indexOf('@') !== -1) {
-    throw new Error('Sign in using your assigned Login ID (e.g., SALMAN001), not your email address.');
+    throw new Error('Sign in using your assigned Login ID, not your email address.');
   }
   var loginId = normalizeLoginIdGAS_(rawInput);
   if (!loginId) throw new Error('Enter a valid Login ID.');
@@ -237,38 +274,38 @@ function apiLogin(loginIdInput, password) {
     var memberId = String(rec[1]);
     var uname = String(rec[2]).trim().toUpperCase();
     var resolvedLoginId = normalizeLoginIdGAS_(rec[16]) || uname;
-    var role = uname === 'MRINAL' ? 'MASTER_ADMIN' : (String(rec[3]).trim().toUpperCase() === 'MASTER_ADMIN' ? 'MASTER_ADMIN' : 'MEMBER');
+    var role = String(rec[3]).trim().toUpperCase() === 'MASTER_ADMIN' ? 'MASTER_ADMIN' : 'MEMBER';
     var status = String(rec[4]).trim().toUpperCase();
     var storedHash = String(rec[5]).trim();
     var mustChange = String(rec[6]).trim().toLowerCase() === 'true';
     var fails = Number(rec[7]) || 0;
     var lockedUntil = String(rec[8] || '').trim();
 
-    if (settings.maintenanceMode && uname !== 'MRINAL') {
+    if (settings.maintenanceMode && role !== 'MASTER_ADMIN') {
       appendLoginHistory_(resolvedLoginId + ' (' + uname + ')', role, 'DENIED', 'Maintenance mode active');
-      throw new Error(settings.maintenanceMessage || 'System is undergoing scheduled maintenance by Master Admin. Please try again shortly.');
+      throw new Error(settings.maintenanceMessage || 'System is undergoing scheduled maintenance by the Administrator. Please try again shortly.');
     }
 
     var loginMembers = readAllMembers_();
     var loginMember = loginMembers.filter(function (m) { return m.username === uname; })[0];
-    if (loginMember && uname !== 'MRINAL') {
+    if (loginMember && role !== 'MASTER_ADMIN') {
       if (loginMember.lifecycleState === 'EXITED') {
         appendLoginHistory_(resolvedLoginId + ' (' + uname + ')', role, 'DENIED', 'Member exited (' + (loginMember.exitDate || 'archived') + ')');
         throw new Error('This membership ended on ' + (loginMember.exitDate || 'exit') + '. Historical records remain preserved, and sign-in is disabled.');
       }
       if (loginMember.lifecycleState === 'SUSPENDED') {
         appendLoginHistory_(resolvedLoginId + ' (' + uname + ')', role, 'DENIED', 'Membership suspended');
-        throw new Error('This account is temporarily suspended. Contact Master Admin (MRINAL).');
+        throw new Error('This account is temporarily suspended. Contact the Administrator.');
       }
     }
 
     if (!storedHash) {
       appendLoginHistory_(resolvedLoginId + ' (' + uname + ')', role, 'DENIED', 'Account credentials not provisioned yet');
-      throw new Error('This account has not been activated yet. Ask Master Admin (MRINAL) for credentials.');
+      throw new Error('This account has not been activated yet. Contact the Administrator.');
     }
-    if (status === 'INACTIVE') {
+    if (role !== 'MASTER_ADMIN' && status === 'INACTIVE') {
       appendLoginHistory_(resolvedLoginId + ' (' + uname + ')', role, 'DENIED', 'Account disabled');
-      throw new Error('This account is disabled. Contact Master Admin (MRINAL).');
+      throw new Error('This account is disabled. Contact the Administrator.');
     }
     if (lockedUntil && new Date(lockedUntil).getTime() > Date.now()) {
       appendLoginHistory_(resolvedLoginId + ' (' + uname + ')', role, 'LOCKED', 'Locked window active');
@@ -279,7 +316,7 @@ function apiLogin(loginIdInput, password) {
       fails += 1;
       var locked = fails >= settings.maxLoginAttempts;
       var nextLock = locked ? new Date(Date.now() + settings.lockoutMinutes * 60 * 1000).toISOString() : '';
-      sheet.getRange(rowIdx, 5).setValue(locked ? 'LOCKED' : 'ACTIVE');
+      sheet.getRange(rowIdx, 5).setValue(locked && role !== 'MASTER_ADMIN' ? 'LOCKED' : 'ACTIVE');
       sheet.getRange(rowIdx, 8).setValue(fails);
       sheet.getRange(rowIdx, 9).setValue(nextLock);
       appendLoginHistory_(resolvedLoginId + ' (' + uname + ')', role, locked ? 'LOCKED' : 'DENIED', 'Failed password attempt #' + fails);
@@ -294,7 +331,7 @@ function apiLogin(loginIdInput, password) {
     sheet.getRange(rowIdx, 15).setValue(uname);
     sheet.getRange(rowIdx, 16).setValue(now);
 
-    appendLoginHistory_(resolvedLoginId + ' (' + uname + ')', role, 'SUCCESS', mustChange ? 'Authenticated with temporary password' : 'Signed in');
+    appendLoginHistory_(resolvedLoginId + ' (' + uname + ')', role, 'SUCCESS', mustChange ? 'Authenticated — password update required' : 'Signed in');
     appendActivityLog_(uname, 'AUTH', 'LOGIN', resolvedLoginId, 'Signed in via Login ID ' + resolvedLoginId, 'SUCCESS');
 
     var members = readAllMembers_();
@@ -330,8 +367,11 @@ function apiLogout(token) {
   return { ok: true };
 }
 
-function apiChangeOwnPassword(token, currentPassword, newPassword) {
+function apiChangeOwnPassword(token, currentPassword, newPassword, confirmPassword) {
   var sess = requireSession_(token, true);
+  if (confirmPassword !== undefined && String(newPassword || '') !== String(confirmPassword || '')) {
+    throw new Error('New password and Confirm Password do not match.');
+  }
   var err = validatePasswordStrength_(newPassword);
   if (err) throw new Error(err);
 
@@ -340,10 +380,11 @@ function apiChangeOwnPassword(token, currentPassword, newPassword) {
     var rows = sheet.getDataRange().getValues();
     for (var i = 1; i < rows.length; i++) {
       if (String(rows[i][2]).trim().toUpperCase() === sess.username) {
+        var rowRole = String(rows[i][3] || '').trim().toUpperCase();
         var rowStatus = String(rows[i][4] || '').trim().toUpperCase();
         var rowLockedUntil = String(rows[i][8] || '').trim();
-        if (rowStatus === 'INACTIVE') {
-          throw new Error('This account is disabled. Contact Master Admin (MRINAL).');
+        if (rowRole !== 'MASTER_ADMIN' && rowStatus === 'INACTIVE') {
+          throw new Error('This account is disabled. Contact the Administrator.');
         }
         if (rowLockedUntil && new Date(rowLockedUntil).getTime() > Date.now()) {
           throw new Error('Account is temporarily locked.');
@@ -351,10 +392,10 @@ function apiChangeOwnPassword(token, currentPassword, newPassword) {
         if (!verifyPasswordGAS_(currentPassword, String(rows[i][5]))) {
           throw new Error('Current password is incorrect.');
         }
-        var wasMustChange = String(rows[i][6]).trim().toLowerCase() === 'true';
-        if (wasMustChange && newPassword === currentPassword) {
-          throw new Error('New password must be different from your temporary password.');
+        if (newPassword === currentPassword) {
+          throw new Error('New password must be different from your current password.');
         }
+        var wasMustChange = String(rows[i][6]).trim().toLowerCase() === 'true';
         var now = new Date().toISOString();
         sheet.getRange(i + 1, 6).setValue(hashPasswordGAS_(newPassword));
         sheet.getRange(i + 1, 7).setValue('false');
@@ -370,7 +411,7 @@ function apiChangeOwnPassword(token, currentPassword, newPassword) {
           'AUTH',
           wasMustChange ? 'FIRST_LOGIN_PASSWORD_CHANGE' : 'CHANGE_PASSWORD',
           sess.loginId,
-          'Updated personal password',
+          wasMustChange ? 'Completed mandatory first-login password setup' : 'Updated personal password',
           'SUCCESS'
         );
         return { ok: true, token: fresh.token, expiresAt: fresh.expiresAt };
@@ -397,7 +438,7 @@ function apiResetPasswordWithCode(loginIdInput, resetCode, newPassword) {
         var tokenHash = String(rows[i][10] || '').trim();
         var expiresAt = String(rows[i][11] || '').trim();
         if (!tokenHash || !expiresAt || new Date(expiresAt).getTime() < Date.now()) {
-          throw new Error('Reset code missing or expired. Request credentials from MRINAL.');
+          throw new Error('Reset code missing or expired. Contact the Administrator.');
         }
         var candidate = hashPasswordGAS_(String(resetCode || '').trim().toUpperCase(), 'RESET');
         if (candidate !== tokenHash) {

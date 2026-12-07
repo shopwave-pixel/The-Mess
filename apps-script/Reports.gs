@@ -1,8 +1,8 @@
 /**
- * MRINAL MESS — Reports.gs
+ * THE MESS — MEAL 2027 · Reports.gs
  * Admin Control Center operations (Member CRUD, Status, Reset Codes, Logs, Login History,
  * Settings, Google Drive Automated/Manual Backups, and System Health & Quota Monitoring)
- * plus BDT CSV report generation.
+ * plus BDT CSV & Google Sheet report generation.
  */
 
 function apiExportCsvReport(token, monthFilter) {
@@ -10,7 +10,7 @@ function apiExportCsvReport(token, monthFilter) {
   requirePermission_(sess, 'export_reports');
   var dash = apiGetDashboard(token, monthFilter);
   var lines = [
-    'MRINAL MESS - FINANCIAL & MEAL REPORT (' + dash.selectedMonth + ')',
+    'THE MESS — MEAL 2027 FINANCIAL & MEAL REPORT (' + dash.selectedMonth + ')',
     'Total Approved Deposits,' + formatBDT_(dash.kpis.totalDeposits),
     'Total Approved Expenses,' + formatBDT_(dash.kpis.totalExpenses),
     'Remaining Cash,' + formatBDT_(dash.kpis.remainingCash),
@@ -38,8 +38,8 @@ function apiExportCsvReport(token, monthFilter) {
 }
 
 function assertMasterAdminGAS_(sess) {
-  if (!sess || sess.role !== 'MASTER_ADMIN' || sess.username !== 'MRINAL') {
-    throw new Error('Only Master Admin (MRINAL) is authorized to perform this administration operation.');
+  if (!sess || sess.role !== 'MASTER_ADMIN') {
+    throw new Error('Only the Administrator (Member (Admin)) is authorized to perform this administration operation.');
   }
 }
 
@@ -147,12 +147,17 @@ function apiAdminCreateMemberAccount(token, payload) {
       if (members.some(function (m) { return m.username === targetUsername; })) {
         throw new Error('Member ' + targetUsername + ' already exists.');
       }
+      var joinDate = /^\d{4}-\d{2}-\d{2}$/.test(String((payload && payload.joinDate) || '').trim())
+        ? String(payload.joinDate).trim()
+        : now.slice(0, 10);
+      var accountStatus = String((payload && payload.accountStatus) || 'ACTIVE').trim().toUpperCase() === 'INACTIVE' ? 'INACTIVE' : 'ACTIVE';
+      var lifecycleState = accountStatus === 'INACTIVE' ? 'SUSPENDED' : 'ACTIVE';
       targetMemberId = generateId_('MEM');
       mSheet.appendRow([
         targetMemberId, targetUsername, targetFullName,
         String((payload && payload.phone) || ''), String((payload && payload.email) || ''),
-        String((payload && payload.roomOrUnit) || ''), 'MEMBER', 'ACTIVE', now.slice(0, 10), 'MRINAL', now, 'MRINAL', now,
-        'ACTIVE', '', '', ''
+        String((payload && payload.roomOrUnit) || ''), 'MEMBER', accountStatus, joinDate, sess.username, now, sess.username, now,
+        lifecycleState, '', '', ''
       ]);
       ss.getSheetByName(SHEET_NAMES.PERMISSIONS).appendRow(
         [targetUsername].concat(PERMISSION_KEYS.map(function (k) { return DEFAULT_MEMBER_PERMS[k] ? 'TRUE' : 'FALSE'; }))
@@ -178,25 +183,26 @@ function apiAdminCreateMemberAccount(token, payload) {
       tempPassword = generateStrongTempPasswordGAS_(12);
     }
 
+    var desiredUserStatus = String((payload && payload.accountStatus) || 'ACTIVE').trim().toUpperCase() === 'INACTIVE' ? 'INACTIVE' : 'ACTIVE';
     var hash = hashPasswordGAS_(tempPassword);
     if (existingUserRowIdx !== -1) {
-      uSheet.getRange(existingUserRowIdx, 5).setValue('ACTIVE');
+      uSheet.getRange(existingUserRowIdx, 5).setValue(desiredUserStatus);
       uSheet.getRange(existingUserRowIdx, 6).setValue(hash);
       uSheet.getRange(existingUserRowIdx, 7).setValue('true');
       uSheet.getRange(existingUserRowIdx, 8).setValue(0);
       uSheet.getRange(existingUserRowIdx, 9).setValue('');
-      uSheet.getRange(existingUserRowIdx, 15).setValue('MRINAL');
+      uSheet.getRange(existingUserRowIdx, 15).setValue(sess.username);
       uSheet.getRange(existingUserRowIdx, 16).setValue(now);
       uSheet.getRange(existingUserRowIdx, 17).setValue(assignedLoginId);
     } else {
       uSheet.appendRow([
         generateId_('USR'), targetMemberId, targetUsername,
-        targetUsername === 'MRINAL' ? 'MASTER_ADMIN' : 'MEMBER',
-        'ACTIVE', hash, 'true', '0', '', '', '', '', 'MRINAL', now, 'MRINAL', now, assignedLoginId
+        'MEMBER',
+        desiredUserStatus, hash, 'true', '0', '', '', '', '', sess.username, now, sess.username, now, assignedLoginId
       ]);
     }
 
-    appendActivityLog_('MRINAL', 'ACCOUNTS', 'CREATE_MEMBER_ACCOUNT', assignedLoginId, 'Created login ' + assignedLoginId + ' for ' + targetUsername, 'SUCCESS');
+    appendActivityLog_(sess.username, 'ACCOUNTS', 'CREATE_MEMBER_ACCOUNT', assignedLoginId, 'Created login ' + assignedLoginId + ' for ' + targetUsername + ' (' + desiredUserStatus + ')', 'SUCCESS');
     return {
       ok: true,
       credentials: {
@@ -216,7 +222,7 @@ function apiAdminResetMemberPassword(token, payload) {
   assertMasterAdminGAS_(sess);
   var targetUsername = String((payload && payload.username) || '').trim().toUpperCase();
   if (!targetUsername) throw new Error('Target member username is required.');
-  if (targetUsername === 'MRINAL') throw new Error('Use Change Own Password for MRINAL.');
+  if (isMasterUsernameGAS_(targetUsername)) throw new Error('Use Change Personal Password for the Administrator account.');
 
   var pwdMode = payload && payload.passwordMode === 'custom' ? 'custom' : 'auto';
   var customPwd = String((payload && payload.customPassword) || '');
@@ -260,19 +266,19 @@ function apiAdminResetMemberPassword(token, payload) {
       uSheet.getRange(rowIdx, 7).setValue('true');
       uSheet.getRange(rowIdx, 8).setValue(0);
       uSheet.getRange(rowIdx, 9).setValue('');
-      uSheet.getRange(rowIdx, 15).setValue('MRINAL');
+      uSheet.getRange(rowIdx, 15).setValue(sess.username);
       uSheet.getRange(rowIdx, 16).setValue(now);
       uSheet.getRange(rowIdx, 17).setValue(resolvedLoginId);
     } else {
       uSheet.appendRow([
         generateId_('USR'), mProf.memberId, targetUsername, 'MEMBER', 'ACTIVE',
-        hash, 'true', '0', '', '', '', '', 'MRINAL', now, 'MRINAL', now, resolvedLoginId
+        hash, 'true', '0', '', '', '', '', sess.username, now, sess.username, now, resolvedLoginId
       ]);
     }
 
     revokeAllUserSessionsGAS_(targetUsername);
-    appendActivityLog_('MRINAL', 'ACCOUNTS', 'ADMIN_RESET_PASSWORD', resolvedLoginId, 'Reset temporary password for ' + resolvedLoginId, 'SUCCESS');
-    appendLoginHistory_(resolvedLoginId + ' (' + targetUsername + ')', 'MEMBER', 'RESET', 'Temporary password issued by MRINAL');
+    appendActivityLog_(sess.username, 'ACCOUNTS', 'ADMIN_RESET_PASSWORD', resolvedLoginId, 'Reset temporary password for ' + resolvedLoginId, 'SUCCESS');
+    appendLoginHistory_(resolvedLoginId + ' (' + targetUsername + ')', 'MEMBER', 'RESET', 'Temporary password issued by Administrator');
 
     return {
       ok: true,
@@ -348,7 +354,7 @@ function apiAdminToggleStatus(token, username, active) {
   var sess = requireSession_(token);
   assertMasterAdminGAS_(sess);
   var target = String(username || '').trim().toUpperCase();
-  if (target === 'MRINAL') throw new Error('MRINAL Master Admin cannot be deactivated.');
+  if (isMasterUsernameGAS_(target)) throw new Error('Administrator account cannot be deactivated.');
 
   return withWriteLock_(function () {
     var ss = getSpreadsheet_();
@@ -390,7 +396,7 @@ function apiAdminSaveSettings(token, payload) {
     : (cur.excludedExpenseCategories || []).join(',');
   var nextMaintenanceMode = payload.maintenanceMode !== undefined ? Boolean(payload.maintenanceMode) : cur.maintenanceMode;
   var nextMaintenanceMsg = String(payload.maintenanceMessage || cur.maintenanceMessage || '').trim() ||
-    'System is undergoing scheduled maintenance by Master Admin. Please try again shortly.';
+    'System is undergoing scheduled maintenance by the Administrator. Please try again shortly.';
 
   var rows = [
     ['key', 'value', 'updatedBy', 'updatedAt'],
@@ -411,8 +417,8 @@ function apiAdminSaveSettings(token, payload) {
     ['autoCloseEnabled', String(payload.autoCloseEnabled !== undefined ? Boolean(payload.autoCloseEnabled) : cur.autoCloseEnabled), sess.username, now],
     ['autoCloseDay', String(Math.min(28, Math.max(1, Number(payload.autoCloseDay) || cur.autoCloseDay || 1))), sess.username, now],
     ['autoCloseTime', String(payload.autoCloseTime || cur.autoCloseTime || '09:00'), sess.username, now],
-    ['statementBrandName', String(payload.statementBrandName || cur.statementBrandName || 'MEAL 2027'), sess.username, now],
-    ['statementTagline', String(payload.statementTagline || cur.statementTagline || 'Smart Mess Management'), sess.username, now],
+    ['statementBrandName', String(payload.statementBrandName || cur.statementBrandName || 'THE MESS'), sess.username, now],
+    ['statementTagline', String(payload.statementTagline || cur.statementTagline || 'MEAL 2027 · Smart Mess Management'), sess.username, now],
     ['requireTransactionApproval', String(payload.requireTransactionApproval !== undefined ? Boolean(payload.requireTransactionApproval) : cur.requireTransactionApproval), sess.username, now],
     ['autoApproveAdminEntries', String(payload.autoApproveAdminEntries !== undefined ? Boolean(payload.autoApproveAdminEntries) : cur.autoApproveAdminEntries), sess.username, now],
     ['autoBackupEnabled', String(payload.autoBackupEnabled !== undefined ? Boolean(payload.autoBackupEnabled) : cur.autoBackupEnabled), sess.username, now],
@@ -432,7 +438,7 @@ function apiAdminSaveSettings(token, payload) {
     sheet.getRange(1, 1, rows.length, 4).setValues(rows);
     appendActivityLog_(sess.username, 'SETTINGS', 'UPDATE_SETTINGS', 'SYSTEM', 'Updated system settings (Maintenance=' + nextMaintenanceMode + ', Approval=' + Boolean(payload.requireTransactionApproval) + ')', 'SUCCESS', JSON.stringify(cur), JSON.stringify(getSettings_()));
     if (nextMaintenanceMode !== cur.maintenanceMode) {
-      createNotificationGAS_('ALL', 'SECURITY', nextMaintenanceMode ? 'Maintenance Mode Enabled' : 'Maintenance Mode Lifted', nextMaintenanceMode ? nextMaintenanceMsg : 'System access has been restored by MRINAL.', sess.username);
+      createNotificationGAS_('ALL', 'SECURITY', nextMaintenanceMode ? 'Maintenance Mode Enabled' : 'Maintenance Mode Lifted', nextMaintenanceMode ? nextMaintenanceMsg : 'System access has been restored by the Administrator.', sess.username);
     }
     return { ok: true, settings: getSettings_() };
   });
@@ -440,7 +446,7 @@ function apiAdminSaveSettings(token, payload) {
 
 function createDriveBackupInternalGAS_(actor, sourceLabel) {
   var ss = getSpreadsheet_();
-  if (!ss) throw new Error('Master Database is not initialized.');
+  if (!ss) throw new Error('Database is not initialized.');
   var sheets = {};
   Object.keys(SHEET_NAMES).forEach(function (k) {
     var name = SHEET_NAMES[k];
@@ -449,7 +455,7 @@ function createDriveBackupInternalGAS_(actor, sourceLabel) {
   });
   var now = new Date().toISOString();
   var payload = {
-    format: 'MRINAL_MESS_BACKUP_V1',
+    format: 'THE_MESS_BACKUP_V1',
     exportedAt: now,
     exportedBy: actor || 'SYSTEM',
     spreadsheetTitle: ss.getName(),
@@ -457,7 +463,7 @@ function createDriveBackupInternalGAS_(actor, sourceLabel) {
   };
   var jsonStr = JSON.stringify(payload, null, 2);
   var stamp = Utilities.formatDate(new Date(), 'Asia/Dhaka', 'yyyy-MM-dd_HH-mm-ss');
-  var fileName = 'MRINAL_MESS_BACKUP_' + stamp + '.json';
+  var fileName = 'THE_MESS_BACKUP_' + stamp + '.json';
   var root = getOrCreateDriveSubfolderGAS_(null, 'MEAL 2027');
   var backupFolder = getOrCreateDriveSubfolderGAS_(root, 'Database Backups');
   var created = backupFolder.createFile(fileName, jsonStr, MimeType.PLAIN_TEXT);
@@ -522,8 +528,8 @@ function apiAdminRestoreDriveBackup(token, fileId) {
   var file = DriveApp.getFileById(String(fileId).trim());
   var raw = file.getBlob().getDataAsString();
   var parsed = JSON.parse(raw);
-  if (!parsed || parsed.format !== 'MRINAL_MESS_BACKUP_V1' || !parsed.sheets || !Array.isArray(parsed.sheets.USERS) || parsed.sheets.USERS.length < 2) {
-    throw new Error('Backup validation failed: invalid MRINAL_MESS_BACKUP_V1 payload or missing USERS.');
+  if (!parsed || (parsed.format !== 'THE_MESS_BACKUP_V1' && parsed.format !== 'MRINAL_MESS_BACKUP_V1') || !parsed.sheets || !Array.isArray(parsed.sheets.USERS) || parsed.sheets.USERS.length < 2) {
+    throw new Error('Backup validation failed: invalid THE_MESS_BACKUP_V1 payload or missing USERS.');
   }
   return apiAdminRestoreBackup(token, parsed);
 }
@@ -538,7 +544,7 @@ function runDailyBackupTrigger() {
   } catch (err) {
     upsertSettingKeyGAS_('lastBackupStatus', 'FAILED', 'AUTO_BACKUP');
     appendSystemHealthEventGAS_('APPS_SCRIPT_TRIGGER', 'DAILY_BACKUP', 'ERROR', String(err && err.message ? err.message : err), { date: today }, false);
-    createNotificationGAS_('MRINAL', 'SECURITY', 'Daily Drive Backup Failed', String(err), 'AUTO_BACKUP');
+    notifyAdminsGAS_('SECURITY', 'Daily Drive Backup Failed', String(err), 'AUTO_BACKUP');
   }
 }
 
@@ -697,8 +703,8 @@ function apiAdminUpdateMemberLifecycle(token, payload) {
   assertMasterAdminGAS_(sess);
   var uname = String((payload && payload.username) || '').trim().toUpperCase();
   var action = String((payload && payload.action) || '').trim().toUpperCase();
-  if (!uname || uname === 'MRINAL' || (action !== 'SUSPEND' && action !== 'REACTIVATE')) {
-    throw new Error('Valid member username and action (SUSPEND or REACTIVATE) required.');
+  if (!uname || isMasterUsernameGAS_(uname) || (action !== 'SUSPEND' && action !== 'REACTIVATE')) {
+    throw new Error('Valid non-admin username and action (SUSPEND or REACTIVATE) required.');
   }
   return withWriteLock_(function () {
     var ss = getSpreadsheet_();
@@ -723,7 +729,7 @@ function apiAdminFinalizeMemberExit(token, payload) {
   assertMasterAdminGAS_(sess);
   var uname = String((payload && payload.username) || '').trim().toUpperCase();
   var exitDate = String((payload && payload.exitDate) || '').trim();
-  if (!uname || uname === 'MRINAL' || !/^\d{4}-\d{2}-\d{2}$/.test(exitDate)) {
+  if (!uname || isMasterUsernameGAS_(uname) || !/^\d{4}-\d{2}-\d{2}$/.test(exitDate)) {
     throw new Error('Valid non-admin username and exitDate (YYYY-MM-DD) required.');
   }
   var dash = apiGetDashboard(token, 'ALL');
@@ -820,7 +826,7 @@ function apiSubmitDisputeGAS(token, payload) {
       'PENDING', '', '', '', '', now, now
     ]);
     appendActivityLog_(sess.username, 'DISPUTES', 'SUBMIT_DISPUTE', id, sess.username + ' disputed ' + rId, 'SUCCESS');
-    createNotificationGAS_('MRINAL', 'FINANCIAL', 'New Financial Dispute (' + sess.username + ')', desc, sess.username);
+    notifyAdminsGAS_('FINANCIAL', 'New Financial Dispute (' + sess.username + ')', desc, sess.username);
     return { ok: true, disputeId: id };
   });
 }
@@ -866,7 +872,7 @@ function apiExportToNewGoogleSheet(token, monthFilter) {
   var sess = requireSession_(token);
   requirePermission_(sess, 'export_reports');
   var dash = apiGetDashboard(token, monthFilter);
-  var ss = SpreadsheetApp.create('MRINAL MESS Report Export (' + dash.selectedMonth + ')');
+  var ss = SpreadsheetApp.create('THE MESS — MEAL 2027 Report Export (' + dash.selectedMonth + ')');
   var sum = ss.getSheets()[0];
   sum.setName('Member_Summary');
   var rows = [['Member', 'Opening', 'Prev Balance', 'Deposits', 'Lunch', 'Dinner', 'Meals', 'Meal Cost', 'Net Balance', 'Status']];

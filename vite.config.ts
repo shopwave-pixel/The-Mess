@@ -15,9 +15,9 @@ export default defineConfig(() => {
         includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
         manifest: {
           id: '/',
-          name: 'MRINAL MESS — Financial & Meal Platform',
-          short_name: 'MRINAL MESS',
-          description: 'Private mess BDT ledger, Lunch & Dinner calendar, monthly closing, and statement platform.',
+          name: 'THE MESS — MEAL 2027',
+          short_name: 'THE MESS',
+          description: 'THE MESS — MEAL 2027 · Smart Mess Management. Private mess BDT ledger, Lunch & Dinner calendar, monthly closing, and statement platform.',
           theme_color: '#0B1324',
           background_color: '#0B1324',
           display: 'standalone',
@@ -50,8 +50,7 @@ export default defineConfig(() => {
           navigateFallbackDenylist: [/^\/api\//],
         },
         devOptions: {
-          enabled: true,
-          type: 'module',
+          enabled: false,
         },
       }),
       // Copies src/assets into dist/ so root-relative URLs like

@@ -1,5 +1,5 @@
 /**
- * MRINAL MESS (MEAL 2027) — Database.gs
+ * THE MESS (MEAL 2027) — Database.gs
  * Complete 18-sheet schema, LockService concurrency control, Period Lock guard,
  * unique IDs, idempotency cache, SYSTEM_HEALTH logging, Bangladesh Asia/Dhaka formatters, and audit diff logging.
  */
@@ -24,12 +24,6 @@ var SHEET_NAMES = {
   DAILY_CLOSINGS: 'DAILY_CLOSINGS',
   DISPUTE_REQUESTS: 'DISPUTE_REQUESTS',
 };
-
-var INITIAL_MEMBERS_SEED = [
-  { memberId: 'MEM-001', username: 'MRINAL', fullName: 'Mrinal', role: 'MASTER_ADMIN' },
-  { memberId: 'MEM-002', username: 'SALMAN', fullName: 'Salman', role: 'MEMBER' },
-  { memberId: 'MEM-003', username: 'SAJIB', fullName: 'Sajib', role: 'MEMBER' },
-];
 
 var VALID_PAYMENT_METHODS_GAS = {
   CASH: 'CASH',
@@ -102,21 +96,11 @@ function ensureAllTenSheets_(ss) {
     },
     {
       name: SHEET_NAMES.MEMBERS,
-      rows: [
-        [
-          'memberId', 'username', 'fullName', 'phone', 'email', 'roomOrUnit',
-          'role', 'status', 'joinedAt', 'createdBy', 'createdAt', 'updatedBy', 'updatedAt',
-          'lifecycleState', 'exitDate', 'finalBalance', 'settlementStatus'
-        ],
-      ].concat(
-        INITIAL_MEMBERS_SEED.map(function (m) {
-          return [
-            m.memberId, m.username, m.fullName, '', '', '',
-            m.role, 'ACTIVE', now.slice(0, 10), 'SYSTEM', now, 'SYSTEM', now,
-            'ACTIVE', '', '', ''
-          ];
-        })
-      ),
+      rows: [[
+        'memberId', 'username', 'fullName', 'phone', 'email', 'roomOrUnit',
+        'role', 'status', 'joinedAt', 'createdBy', 'createdAt', 'updatedBy', 'updatedAt',
+        'lifecycleState', 'exitDate', 'finalBalance', 'settlementStatus'
+      ]],
     },
     {
       name: SHEET_NAMES.DEPOSITS,
@@ -154,16 +138,13 @@ function ensureAllTenSheets_(ss) {
       name: SHEET_NAMES.PERMISSIONS,
       rows: [
         ['username'].concat(PERMISSION_KEYS),
-        ['MRINAL'].concat(PERMISSION_KEYS.map(function () { return 'TRUE'; })),
-        ['SALMAN'].concat(PERMISSION_KEYS.map(function (k) { return DEFAULT_MEMBER_PERMS[k] ? 'TRUE' : 'FALSE'; })),
-        ['SAJIB'].concat(PERMISSION_KEYS.map(function (k) { return DEFAULT_MEMBER_PERMS[k] ? 'TRUE' : 'FALSE'; })),
       ],
     },
     {
       name: SHEET_NAMES.SETTINGS,
       rows: [
         ['key', 'value', 'updatedBy', 'updatedAt'],
-        ['brandName', 'MRINAL MESS', 'SYSTEM', now],
+        ['brandName', 'THE MESS', 'SYSTEM', now],
         ['currency', 'BDT', 'SYSTEM', now],
         ['activeMonth', activeMonth, 'SYSTEM', now],
         ['lunchCutoffTime', '10:00', 'SYSTEM', now],
@@ -180,8 +161,8 @@ function ensureAllTenSheets_(ss) {
         ['autoCloseEnabled', 'true', 'SYSTEM', now],
         ['autoCloseDay', '1', 'SYSTEM', now],
         ['autoCloseTime', '09:00', 'SYSTEM', now],
-        ['statementBrandName', 'MEAL 2027', 'SYSTEM', now],
-        ['statementTagline', 'Smart Mess Management', 'SYSTEM', now],
+        ['statementBrandName', 'THE MESS', 'SYSTEM', now],
+        ['statementTagline', 'MEAL 2027 · Smart Mess Management', 'SYSTEM', now],
         ['requireTransactionApproval', 'false', 'SYSTEM', now],
         ['autoApproveAdminEntries', 'true', 'SYSTEM', now],
         ['autoBackupEnabled', 'true', 'SYSTEM', now],
@@ -192,7 +173,7 @@ function ensureAllTenSheets_(ss) {
         ['lastBackupFileId', '', 'SYSTEM', now],
         ['dailyEmailQuota', '100', 'SYSTEM', now],
         ['maintenanceMode', 'false', 'SYSTEM', now],
-        ['maintenanceMessage', 'System is undergoing scheduled maintenance by Master Admin. Please try again shortly.', 'SYSTEM', now],
+        ['maintenanceMessage', 'System is undergoing scheduled maintenance by the Administrator. Please try again shortly.', 'SYSTEM', now],
       ],
     },
     {
@@ -299,7 +280,7 @@ function ensureAllTenSheets_(ss) {
 function getSettings_() {
   var activeMonth = Utilities.formatDate(new Date(), 'Asia/Dhaka', 'yyyy-MM');
   var defaults = {
-    brandName: 'MRINAL MESS',
+    brandName: 'THE MESS',
     currency: 'BDT',
     activeMonth: activeMonth,
     lunchCutoffTime: '10:00',
@@ -316,8 +297,8 @@ function getSettings_() {
     autoCloseEnabled: true,
     autoCloseDay: 1,
     autoCloseTime: '09:00',
-    statementBrandName: 'MEAL 2027',
-    statementTagline: 'Smart Mess Management',
+    statementBrandName: 'THE MESS',
+    statementTagline: 'MEAL 2027 · Smart Mess Management',
     requireTransactionApproval: false,
     autoApproveAdminEntries: true,
     autoBackupEnabled: true,
@@ -328,7 +309,7 @@ function getSettings_() {
     lastBackupFileId: '',
     dailyEmailQuota: 100,
     maintenanceMode: false,
-    maintenanceMessage: 'System is undergoing scheduled maintenance by Master Admin. Please try again shortly.',
+    maintenanceMessage: 'System is undergoing scheduled maintenance by the Administrator. Please try again shortly.',
   };
   var ss = getSpreadsheet_();
   if (!ss) return defaults;
@@ -405,7 +386,7 @@ function isMonthClosedGAS_(month) {
 
 function assertMonthEditableGAS_(month) {
   if (isMonthClosedGAS_(month)) {
-    throw new Error('Month ' + month + ' is closed and locked. Only MRINAL can reopen it or post an audited CORRECTION adjustment.');
+    throw new Error('Month ' + month + ' is closed and locked. Only the Administrator can reopen it or post an audited CORRECTION adjustment.');
   }
 }
 
@@ -419,9 +400,10 @@ function readAllMembers_() {
     var r = rows[i];
     var uname = String(r[1] || '').trim().toUpperCase();
     if (!uname) continue;
-    var status = String(r[7]).trim().toUpperCase() === 'INACTIVE' ? 'INACTIVE' : 'ACTIVE';
+    var role = String(r[6]).trim().toUpperCase() === 'MASTER_ADMIN' ? 'MASTER_ADMIN' : 'MEMBER';
+    var status = role === 'MASTER_ADMIN' ? 'ACTIVE' : (String(r[7]).trim().toUpperCase() === 'INACTIVE' ? 'INACTIVE' : 'ACTIVE');
     var rawLifecycle = String(r[13] || '').trim().toUpperCase();
-    var lifecycleState = uname === 'MRINAL'
+    var lifecycleState = role === 'MASTER_ADMIN'
       ? 'ACTIVE'
       : (rawLifecycle === 'EXITED' || rawLifecycle === 'SUSPENDED' || rawLifecycle === 'ACTIVE'
           ? rawLifecycle
@@ -501,6 +483,17 @@ function createNotificationGAS_(targetUsername, category, title, message, actor)
         new Date().toISOString(),
       ]);
     }
+  } catch (e) {}
+}
+
+function notifyAdminsGAS_(category, title, message, actor) {
+  try {
+    var admins = readAllMembers_().filter(function (m) {
+      return m.role === 'MASTER_ADMIN';
+    });
+    admins.forEach(function (admin) {
+      createNotificationGAS_(admin.username, category, title, message, actor);
+    });
   } catch (e) {}
 }
 

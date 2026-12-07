@@ -1,5 +1,5 @@
 /**
- * MEAL 2027 (MRINAL MESS) — MonthlyStatements.gs
+ * THE MESS — MEAL 2027 · MonthlyStatements.gs
  * Automated & Admin-controlled Monthly Closing, Google Drive PDF archival,
  * strict private Individual Email Statement delivery (MailApp), EMAIL_LOG tracking,
  * Time-Driven Trigger Automation (Asia/Dhaka), Backup/Restore, and Self-Tests.
@@ -302,7 +302,7 @@ function generateMemberPdfToDriveGAS_(snap, brandName, tagline) {
 
 function apiAdminGetClosingConsole(token, month) {
   var sess = requireSession_(token);
-  if (sess.role !== 'MASTER_ADMIN') throw new Error('Master Admin access required.');
+  if (sess.role !== 'MASTER_ADMIN') throw new Error('Administrator access required.');
   var check = validateMonthlyAccountsGAS_(month);
   var ss = getSpreadsheet_();
   var logSheet = ss.getSheetByName(SHEET_NAMES.EMAIL_LOG);
@@ -329,7 +329,7 @@ function apiAdminGetClosingConsole(token, month) {
 
 function apiAdminCloseMonth(token, month) {
   var sess = requireSession_(token);
-  if (sess.role !== 'MASTER_ADMIN') throw new Error('Master Admin access required.');
+  if (sess.role !== 'MASTER_ADMIN') throw new Error('Administrator access required.');
   return closeMonthInternalGAS_(month, sess.username);
 }
 
@@ -404,7 +404,7 @@ function closeMonthInternalGAS_(month, actor) {
 
 function apiAdminReopenMonth(token, month, reason) {
   var sess = requireSession_(token);
-  if (sess.role !== 'MASTER_ADMIN') throw new Error('Only MRINAL can reopen closed months.');
+  if (sess.role !== 'MASTER_ADMIN') throw new Error('Only the Administrator can reopen closed months.');
   var cleanReason = String(reason || '').trim();
   if (cleanReason.length < 4) throw new Error('Reopen reason is required.');
 
@@ -445,7 +445,7 @@ function apiAdminReopenMonth(token, month, reason) {
 
 function apiAdminSendMonthlyEmails(token, month, mode) {
   var sess = requireSession_(token);
-  if (sess.role !== 'MASTER_ADMIN') throw new Error('Only MRINAL can dispatch monthly statement emails.');
+  if (sess.role !== 'MASTER_ADMIN') throw new Error('Only the Administrator can dispatch monthly statement emails.');
   return sendMonthlyEmailsInternalGAS_(month, mode === 'retry' ? 'retry' : 'send', sess.username);
 }
 
@@ -456,8 +456,8 @@ function sendMonthlyEmailsInternalGAS_(month, mode, actor) {
       throw new Error('Month ' + month + ' must be CLOSED before dispatching statements.');
     }
     var settings = getSettings_();
-    var brandName = settings.statementBrandName || 'MEAL 2027';
-    var tagline = settings.statementTagline || 'Smart Mess Management';
+    var brandName = settings.statementBrandName || 'THE MESS';
+    var tagline = settings.statementTagline || 'MEAL 2027 · Smart Mess Management';
     var closingId = check.closing.closingId;
     var snaps = JSON.parse(check.closing.snapshotJson);
 
@@ -559,7 +559,7 @@ function autoClosePreviousMonthTrigger() {
     var msg = String(err && err.message ? err.message : err);
     appendActivityLog_('AUTO_SCHEDULER', 'MONTHLY_CLOSINGS', 'AUTO_CLOSE_ERROR', prevMonth, msg, 'FAILED');
     appendSystemHealthEventGAS_('APPS_SCRIPT_TRIGGER', 'MONTHLY_AUTO_CLOSE', 'ERROR', msg, { month: prevMonth }, false);
-    createNotificationGAS_('MRINAL', 'SECURITY', 'Auto-Closing Failed (' + prevMonth + ')', msg, 'AUTO_SCHEDULER');
+    notifyAdminsGAS_('SECURITY', 'Auto-Closing Failed (' + prevMonth + ')', msg, 'AUTO_SCHEDULER');
   }
 }
 
@@ -582,7 +582,7 @@ function installMonthlyAutoCloseTrigger() {
 
 function apiAdminCreateBackup(token) {
   var sess = requireSession_(token);
-  if (sess.role !== 'MASTER_ADMIN') throw new Error('Master Admin access required.');
+  if (sess.role !== 'MASTER_ADMIN') throw new Error('Administrator access required.');
   var ss = getSpreadsheet_();
   var sheets = {};
   Object.keys(SHEET_NAMES).forEach(function (k) {
@@ -596,7 +596,7 @@ function apiAdminCreateBackup(token) {
   return {
     ok: true,
     backup: {
-      format: 'MRINAL_MESS_BACKUP_V1',
+      format: 'THE_MESS_BACKUP_V1',
       exportedAt: now,
       exportedBy: sess.username,
       spreadsheetTitle: ss.getName(),
@@ -607,17 +607,17 @@ function apiAdminCreateBackup(token) {
 
 function apiAdminRestoreBackup(token, backup) {
   var sess = requireSession_(token);
-  if (sess.role !== 'MASTER_ADMIN') throw new Error('Master Admin access required.');
+  if (sess.role !== 'MASTER_ADMIN') throw new Error('Administrator access required.');
   if (
     !backup ||
-    backup.format !== 'MRINAL_MESS_BACKUP_V1' ||
+    (backup.format !== 'THE_MESS_BACKUP_V1' && backup.format !== 'MRINAL_MESS_BACKUP_V1') ||
     !backup.sheets ||
     !Array.isArray(backup.sheets.USERS) ||
     backup.sheets.USERS.length < 2 ||
     !Array.isArray(backup.sheets.MEMBERS) ||
     backup.sheets.MEMBERS.length < 2
   ) {
-    throw new Error('Invalid MRINAL MESS backup payload: USERS and MEMBERS tables are required.');
+    throw new Error('Invalid THE MESS backup payload: USERS and MEMBERS tables are required.');
   }
   return withWriteLock_(function () {
     var ss = getSpreadsheet_();
@@ -641,8 +641,8 @@ function apiAdminRestoreBackup(token, backup) {
  * duplicate prevention, and email validation.
  */
 function runMeal2027StatementSelfTests_() {
-  var sampleMrinal = {
-    memberId: 'MEM-001', username: 'MRINAL', fullName: 'Mrinal', email: 'mrinal@example.com',
+  var sampleAdmin = {
+    memberId: 'MEM-001', username: 'ADMIN001', fullName: 'Mess Admin', email: 'admin@example.com',
     month: '2027-01', monthLabel: 'January 2027', previousBalance: 500, totalDeposit: 3000,
     lunchCount: 20, dinnerCount: 20, totalMeals: 40, teamTotalMeals: 100, teamMealRate: 60,
     mealCost: 2400, adjustments: 100, currentMonthNet: 700, closingBalance: 1200,
@@ -651,14 +651,14 @@ function runMeal2027StatementSelfTests_() {
     closingDate: new Date().toISOString(),
   };
 
-  var mrinalHtml = buildIndividualStatementHtmlGAS_(sampleMrinal, 'MEAL 2027', 'Smart Mess Management', false);
-  if (mrinalHtml.indexOf('SALMAN') !== -1 || mrinalHtml.indexOf('SAJIB') !== -1) {
-    throw new Error('PRIVACY FAILURE: Another member leaked inside MRINAL statement.');
+  var adminHtml = buildIndividualStatementHtmlGAS_(sampleAdmin, 'THE MESS', 'MEAL 2027 · Smart Mess Management', false);
+  if (adminHtml.indexOf('MEMBER002') !== -1 || adminHtml.indexOf('MEMBER003') !== -1) {
+    throw new Error('PRIVACY FAILURE: Another member leaked inside isolated statement.');
   }
-  if (mrinalHtml.indexOf('3,000.00') === -1 || mrinalHtml.indexOf('1,200.00') === -1) {
+  if (adminHtml.indexOf('3,000.00') === -1 || adminHtml.indexOf('1,200.00') === -1) {
     throw new Error('FORMULA CHECK FAILURE: Expected deposit/closing balance missing.');
   }
-  if (isValidEmailGAS_('invalid-email') || !isValidEmailGAS_('salman@example.com')) {
+  if (isValidEmailGAS_('invalid-email') || !isValidEmailGAS_('member@example.com')) {
     throw new Error('EMAIL VALIDATION FAILURE');
   }
   return { ok: true, testsPassed: ['INDIVIDUAL_PRIVACY_ISOLATION', 'CARRY_FORWARD_MATH', 'EMAIL_VALIDATION'] };

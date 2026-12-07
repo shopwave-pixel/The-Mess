@@ -52,7 +52,7 @@ export function OverviewPanel({ dashboard, currentUser, onNavigate }: OverviewPa
   const [hoveredTrendIdx, setHoveredTrendIdx] = useState<number | null>(null);
   const [hoveredMealIdx, setHoveredMealIdx] = useState<number | null>(null);
 
-  const isMaster = currentUser.role === 'MASTER_ADMIN' && currentUser.username === 'MRINAL';
+  const isMaster = currentUser.role === 'MASTER_ADMIN';
   const myProfile = dashboard.members.find((m) => m.username === currentUser.username);
   const isMemberActive = !myProfile || myProfile.lifecycleState === 'ACTIVE';
 
@@ -347,7 +347,7 @@ export function OverviewPanel({ dashboard, currentUser, onNavigate }: OverviewPa
         </section>
       )}
 
-      {/* Master Admin Pending Approvals Alert Bar */}
+      {/* Administrator Pending Approvals Alert Bar */}
       {isMaster && dashboard.pendingApprovalsCount > 0 && (
         <section className="flex flex-col gap-3 rounded-xl border border-amber-300 bg-amber-50 px-5 py-3.5 text-xs text-amber-950 sm:flex-row sm:items-center sm:justify-between dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
           <div className="flex items-center gap-2.5">
@@ -356,7 +356,7 @@ export function OverviewPanel({ dashboard, currentUser, onNavigate }: OverviewPa
               <span className="font-bold">
                 {dashboard.pendingApprovalsCount} pending transaction(s)
               </span>{' '}
-              awaiting Master Admin verification —{' '}
+              awaiting Administrator verification —{' '}
               <span className="font-mono">
                 {dashboard.pendingSummary.depositCount} deposit(s) (
                 {formatBDT(dashboard.pendingSummary.depositAmount)}) ·{' '}

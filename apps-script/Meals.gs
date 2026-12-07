@@ -1,5 +1,5 @@
 /**
- * MRINAL MESS — Meals.gs
+ * THE MESS — MEAL 2027 · Meals.gs
  * Strict LUNCH + DINNER ONLY (never breakfast).
  * MEALS stores actual consumption (0/1, duplicate-prevented per member+date).
  * MEAL_STATUS stores independent ON/OFF schedules with cut-off enforcement & Admin override.
@@ -173,7 +173,7 @@ function apiUpdateMealSchedule(token, payload) {
       var today = Utilities.formatDate(new Date(), 'Asia/Dhaka', 'yyyy-MM-dd');
       var nowHHMM = Utilities.formatDate(new Date(), 'Asia/Dhaka', 'HH:mm');
       if (date < today && !settings.allowPastDateSchedule) {
-        throw new Error('Past-date schedule changes require Master Admin override.');
+        throw new Error('Past-date schedule changes require Administrator override.');
       }
       if (date > today && !settings.allowFutureDateSchedule) {
         throw new Error('Future-date meal scheduling is currently disabled by Admin.');

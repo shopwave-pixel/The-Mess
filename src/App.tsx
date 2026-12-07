@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
-import type { User } from 'firebase/auth';
 import {
   Activity,
   AlertTriangle,
@@ -57,7 +56,6 @@ import {
   setMessSessionToken,
 } from './lib/api';
 import { formatDhakaDateTime, formatMonthLabel } from './lib/formatters';
-import { initGoogleAuth, signInWithGoogle, signOutGoogle } from './lib/googleAuth';
 import type {
   AuthSessionUser,
   MessDashboardData,
@@ -73,9 +71,8 @@ interface NavEntry {
 }
 
 export default function App() {
-  const [googleUser, setGoogleUser] = useState<User | null>(null);
-  const [googleReady, setGoogleReady] = useState(false);
   const [workspaceStatus, setWorkspaceStatus] = useState<WorkspacePublicStatus | null>(null);
+  const [statusLoading, setStatusLoading] = useState(true);
 
   const [currentUser, setCurrentUser] = useState<AuthSessionUser | null>(null);
   const [spreadsheetId, setSpreadsheetId] = useState<string>('');
@@ -115,7 +112,7 @@ export default function App() {
       const next = !prev;
       document.documentElement.classList.toggle('dark', next);
       try {
-        localStorage.setItem('mrinal_mess_theme', next ? 'dark' : 'light');
+        localStorage.setItem('the_mess_theme', next ? 'dark' : 'light');
       } catch {
         // Ignore storage errors
       }
@@ -124,11 +121,15 @@ export default function App() {
   }, []);
 
   const refreshWorkspaceStatus = useCallback(async () => {
+    setStatusLoading(true);
     try {
       const status = await fetchWorkspaceStatusApi();
       setWorkspaceStatus(status);
+      return status;
     } catch {
-      // Ignore transient bootstrap status check errors
+      return null;
+    } finally {
+      setStatusLoading(false);
     }
   }, []);
 
@@ -147,21 +148,6 @@ export default function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [dashboard, currentUser]);
-
-  // Passive Google Auth state listener (used only for Owner Setup, never required for member login)
-  useEffect(() => {
-    const unsub = initGoogleAuth(
-      (user) => {
-        setGoogleUser(user);
-        setGoogleReady(true);
-      },
-      () => {
-        setGoogleUser(null);
-        setGoogleReady(true);
-      }
-    );
-    return () => unsub();
-  }, []);
 
   const refreshDashboard = useCallback(
     async (targetId?: string, monthOverride?: string) => {
@@ -227,11 +213,9 @@ export default function App() {
 
   const handleDisconnectOwnerWorkspace = useCallback(async () => {
     await disconnectOwnerWorkspaceApi();
-    await signOutGoogle();
-    setGoogleUser(null);
     await refreshWorkspaceStatus();
     await handleLogout(
-      'Owner Google Workspace disconnected. Reconnect in Owner Setup when ready.'
+      'Database workspace connection cleared. Complete the Setup Wizard when ready.'
     );
   }, [handleLogout, refreshWorkspaceStatus]);
 
@@ -257,9 +241,13 @@ export default function App() {
       setPwdError('New passwords do not match.');
       return;
     }
+    if (newPwd.length < 10) {
+      setPwdError('New password must be at least 10 characters long.');
+      return;
+    }
     setPwdBusy(true);
     try {
-      const res = await changeOwnPasswordApi(spreadsheetId, curPwd, newPwd);
+      const res = await changeOwnPasswordApi(spreadsheetId, curPwd, newPwd, confPwd);
       setCurPwd('');
       setNewPwd('');
       setConfPwd('');
@@ -274,9 +262,7 @@ export default function App() {
     }
   };
 
-  const isMaster = Boolean(
-    currentUser && currentUser.role === 'MASTER_ADMIN' && currentUser.username === 'MRINAL'
-  );
+  const isMaster = Boolean(currentUser && currentUser.role === 'MASTER_ADMIN');
 
   const pendingDisputesCount = useMemo(
     () => (dashboard?.disputes || []).filter((d) => d.status === 'PENDING').length,
@@ -348,18 +334,9 @@ export default function App() {
     return (
       <>
         <AuthFlowView
-          googleUser={googleUser}
-          googleReady={googleReady}
           workspaceStatus={workspaceStatus}
+          statusLoading={statusLoading}
           sessionNotice={sessionNotice}
-          onGoogleSignIn={async () => {
-            const res = await signInWithGoogle();
-            setGoogleUser(res.user);
-          }}
-          onGoogleSignOut={async () => {
-            await signOutGoogle();
-            setGoogleUser(null);
-          }}
           onRefreshWorkspaceStatus={refreshWorkspaceStatus}
           onAuthenticated={handleAuthenticated}
         />
@@ -416,7 +393,7 @@ export default function App() {
       {isMaster && adminNavItems.length > 0 && (
         <div className="border-t border-white/10 pt-4">
           <div className="px-3.5 pb-1.5 text-[10px] font-semibold uppercase tracking-[0.14em] text-[#14B8A6]">
-            Master Admin · MRINAL
+            Member (Admin) · Administrator
           </div>
           <nav className="space-y-0.5">
             {adminNavItems.map((item) => {
@@ -471,7 +448,12 @@ export default function App() {
       <aside className="hidden border-r border-white/10 bg-[#0B1324] text-white lg:flex lg:w-[256px] lg:shrink-0 lg:flex-col lg:justify-between">
         <div className="flex min-h-0 flex-1 flex-col">
           <div className="border-b border-white/10 px-5 py-5">
-            <BrandLogo variant="light" size="md" subtitle="MEAL 2027 · BDT Treasury" />
+            <BrandLogo
+              variant="light"
+              size="md"
+              brandTitle="THE MESS"
+              subtitle="MEAL 2027 · Smart Mess Management"
+            />
           </div>
 
           <div className="flex-1 overflow-y-auto px-3 py-4">{renderSidebarNav(false)}</div>
@@ -489,7 +471,7 @@ export default function App() {
               </span>
             </div>
             <div className="mt-0.5 truncate text-[11px] text-slate-400">
-              {currentUser.fullName} · {isMaster ? 'Master Admin' : 'Member'}
+              {currentUser.fullName} · {isMaster ? 'Member (Admin) · Administrator' : 'Member'}
             </div>
           </div>
           <div className="grid grid-cols-2 gap-2">
@@ -526,7 +508,12 @@ export default function App() {
           <aside className="relative flex h-full w-72 flex-col justify-between bg-[#0B1324] p-4 text-white">
             <div className="flex min-h-0 flex-1 flex-col">
               <div className="flex items-center justify-between border-b border-white/10 pb-4">
-                <BrandLogo variant="light" size="sm" subtitle="MEAL 2027" />
+                <BrandLogo
+                  variant="light"
+                  size="sm"
+                  brandTitle="THE MESS"
+                  subtitle="MEAL 2027 · Smart Mess Management"
+                />
                 <button
                   type="button"
                   onClick={() => setMobileMenuOpen(false)}
@@ -666,7 +653,7 @@ export default function App() {
                   <AlertTriangle className="h-4 w-4 shrink-0 text-amber-700 dark:text-amber-400" />
                   <div>
                     <span className="font-bold">Maintenance Mode is ACTIVE</span> — Member logins and
-                    API access are paused while Master Admin retains full access.{' '}
+                    API access are paused while the Administrator retains full access.{' '}
                     <span className="opacity-85">
                       ({dashboard.inspection.settings.maintenanceMessage})
                     </span>
@@ -970,7 +957,7 @@ export default function App() {
                   value={newPwd}
                   onChange={(e) => setNewPwd(e.target.value)}
                   required
-                  placeholder="Min 8 chars, upper, lower & number"
+                  placeholder="Min 10 chars, upper, lower & number"
                   className="mt-1 h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-xs text-[#0B1324] focus:border-[#0F766E] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                 />
               </div>

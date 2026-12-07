@@ -1,6 +1,6 @@
 /**
- * MRINAL MESS — Permissions.gs
- * 21 configurable per-member permissions with immutable MRINAL Master Admin protection.
+ * THE MESS — MEAL 2027 · Permissions.gs
+ * 21 configurable per-member permissions with immutable Administrator (MASTER_ADMIN) protection.
  */
 
 var PERMISSION_KEYS = [
@@ -51,9 +51,29 @@ var DEFAULT_MEMBER_PERMS = {
   access_admin_settings: false,
 };
 
+function isMasterUsernameGAS_(username) {
+  var uname = String(username || '').trim().toUpperCase();
+  if (!uname) return false;
+  var members = readAllMembers_();
+  for (var i = 0; i < members.length; i++) {
+    if (members[i].username === uname && members[i].role === 'MASTER_ADMIN') return true;
+  }
+  var ss = getSpreadsheet_();
+  var uSheet = ss ? ss.getSheetByName(SHEET_NAMES.USERS) : null;
+  if (uSheet && uSheet.getLastRow() > 1) {
+    var uRows = uSheet.getRange(2, 1, uSheet.getLastRow() - 1, 4).getValues();
+    for (var j = 0; j < uRows.length; j++) {
+      if (String(uRows[j][2] || '').trim().toUpperCase() === uname && String(uRows[j][3] || '').trim().toUpperCase() === 'MASTER_ADMIN') {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function getMemberPermissions_(username) {
   var uname = String(username || '').trim().toUpperCase();
-  if (uname === 'MRINAL') {
+  if (isMasterUsernameGAS_(uname)) {
     var adminPerms = {};
     PERMISSION_KEYS.forEach(function (k) { adminPerms[k] = true; });
     return adminPerms;
@@ -81,9 +101,9 @@ function getMemberPermissions_(username) {
 }
 
 function requirePermission_(session, key) {
-  if (session.role === 'MASTER_ADMIN' && session.username === 'MRINAL') return;
+  if (session.role === 'MASTER_ADMIN') return;
   if (!session.permissions || !session.permissions[key]) {
-    throw new Error('Permission denied (' + key + '). Contact MRINAL.');
+    throw new Error('Permission denied (' + key + '). Contact the Administrator.');
   }
 }
 
@@ -93,12 +113,11 @@ function apiAdminUpdatePermissions(token, username, permMap) {
     throw new Error('Admin authorization required.');
   }
   var target = String(username || '').trim().toUpperCase();
-  if (target === 'MRINAL') throw new Error('MRINAL Master Admin privileges cannot be modified.');
+  if (isMasterUsernameGAS_(target)) throw new Error('Administrator privileges cannot be modified.');
 
   return withWriteLock_(function () {
     var sheet = getSpreadsheet_().getSheetByName(SHEET_NAMES.PERMISSIONS);
     var rows = sheet.getDataRange().getValues();
-    var headers = rows[0];
     var foundRow = -1;
     for (var r = 1; r < rows.length; r++) {
       if (String(rows[r][0]).trim().toUpperCase() === target) {

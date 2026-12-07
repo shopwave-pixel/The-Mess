@@ -177,8 +177,7 @@ export function AdminPanel({
   const [activityLogs, setActivityLogs] = useState<ActivityLogEntry[]>([]);
   const [loginHistory, setLoginHistory] = useState<LoginHistoryEntry[]>([]);
 
-  const isMasterAdmin =
-    currentUser.role === 'MASTER_ADMIN' && currentUser.username === 'MRINAL';
+  const isMasterAdmin = currentUser.role === 'MASTER_ADMIN';
 
   // Sync external sidebar navigation
   useEffect(() => {
@@ -205,6 +204,8 @@ export function AdminPanel({
   const [newPhone, setNewPhone] = useState('');
   const [newEmail, setNewEmail] = useState('');
   const [newRoom, setNewRoom] = useState('');
+  const [newJoinDate, setNewJoinDate] = useState(dashboard.todayDate);
+  const [newAccountStatus, setNewAccountStatus] = useState<'ACTIVE' | 'INACTIVE'>('ACTIVE');
   const [customLoginId, setCustomLoginId] = useState('');
   const [passwordMode, setPasswordMode] = useState<'auto' | 'custom'>('auto');
   const [customPassword, setCustomPassword] = useState('');
@@ -221,7 +222,7 @@ export function AdminPanel({
 
   // Standalone Configure Opening Balance form
   const [obTargetUsername, setObTargetUsername] = useState(
-    dashboard.members[0]?.username || 'MRINAL'
+    dashboard.members[0]?.username || currentUser.username
   );
   const [obDate, setObDate] = useState(dashboard.todayDate);
   const [obDirection, setObDirection] = useState<'RECEIVABLE' | 'PAYABLE'>('RECEIVABLE');
@@ -233,7 +234,7 @@ export function AdminPanel({
   const [exitDateInput, setExitDateInput] = useState(dashboard.todayDate);
   const [exitNoteInput, setExitNoteInput] = useState('');
 
-  // Password Reset & 1-Time Reset Code (MRINAL only)
+  // Password Reset & 1-Time Reset Code (Administrator only)
   const [resetTargetUser, setResetTargetUser] = useState<PublicUserAccount | null>(null);
   const [resetPwdMode, setResetPwdMode] = useState<'auto' | 'custom'>('auto');
   const [resetCustomPwd, setResetCustomPwd] = useState('');
@@ -265,7 +266,9 @@ export function AdminPanel({
   const [adjMonth, setAdjMonth] = useState(
     dashboard.selectedMonth === 'ALL' ? dashboard.todayDate.slice(0, 7) : dashboard.selectedMonth
   );
-  const [adjMember, setAdjMember] = useState(dashboard.members[0]?.username || 'MRINAL');
+  const [adjMember, setAdjMember] = useState(
+    dashboard.members[0]?.username || currentUser.username
+  );
   const [adjType, setAdjType] = useState<AdjustmentType>('CREDIT');
   const [adjAmount, setAdjAmount] = useState('');
   const [adjReason, setAdjReason] = useState('');
@@ -311,7 +314,7 @@ export function AdminPanel({
       setPermissions(data.permissions);
       setActivityLogs(data.activityLogs);
       setLoginHistory(data.loginHistory);
-      const nonAdmin = data.members.find((m) => m.username !== 'MRINAL');
+      const nonAdmin = data.members.find((m) => m.role !== 'MASTER_ADMIN');
       if (nonAdmin && !data.permissions[selectedPermUser]) {
         setSelectedPermUser(nonAdmin.username);
       }
@@ -365,12 +368,12 @@ export function AdminPanel({
   }, [dashboard.inspection.settings]);
 
   const editableMembers = useMemo(
-    () => members.filter((m) => m.username !== 'MRINAL'),
+    () => members.filter((m) => m.role !== 'MASTER_ADMIN'),
     [members]
   );
 
   const unclaimedUsers = useMemo(
-    () => users.filter((u) => !u.hasPassword && u.username !== 'MRINAL'),
+    () => users.filter((u) => !u.hasPassword && u.role !== 'MASTER_ADMIN'),
     [users]
   );
 
@@ -404,7 +407,8 @@ export function AdminPanel({
   }, [permGroupFilter]);
 
   const togglePermissionLocal = (key: PermissionKey) => {
-    if (selectedPermUser === 'MRINAL') return;
+    const target = members.find((m) => m.username === selectedPermUser);
+    if (target?.role === 'MASTER_ADMIN') return;
     setPermissions((prev) => ({
       ...prev,
       [selectedPermUser]: {
@@ -469,7 +473,7 @@ export function AdminPanel({
   const handleCopyCredentials = async () => {
     if (!credentialConfirmation) return;
     const text = [
-      'MRINAL MESS (MEAL 2027) — Member Credentials',
+      'THE MESS (MEAL 2027) — Member Credentials',
       `Member Name: ${credentialConfirmation.memberName} (${credentialConfirmation.memberId})`,
       `Login ID: ${credentialConfirmation.loginId}`,
       `Temporary Password: ${credentialConfirmation.temporaryPassword}`,
@@ -483,7 +487,7 @@ export function AdminPanel({
   const handleCopyResetCode = async () => {
     if (!issuedResetCode) return;
     const text = [
-      'MRINAL MESS (MEAL 2027) — One-Time Recovery Code',
+      'THE MESS (MEAL 2027) — One-Time Recovery Code',
       `Member: ${issuedResetCode.username}`,
       `Reset Code: ${issuedResetCode.resetCode}`,
       `Expires: ${formatDhakaDateTime(issuedResetCode.expiresAt)}`,
@@ -496,7 +500,7 @@ export function AdminPanel({
   const handleCreateMemberAccount = (e: FormEvent) => {
     e.preventDefault();
     if (!isMasterAdmin) {
-      setError('Only Master Admin (MRINAL) can create member login accounts.');
+      setError('Only the Administrator can create member login accounts.');
       return;
     }
     setError(null);
@@ -519,9 +523,9 @@ export function AdminPanel({
       setError('Full Name is required for a new member.');
       return;
     }
-    if (passwordMode === 'custom' && customPassword.length < 8) {
+    if (passwordMode === 'custom' && customPassword.length < 10) {
       setError(
-        'Custom password must be at least 8 characters with uppercase, lowercase, and a number.'
+        'Custom password must be at least 10 characters with uppercase, lowercase, and a number.'
       );
       return;
     }
@@ -592,6 +596,8 @@ export function AdminPanel({
             phone: accountMode === 'new' ? newPhone.trim() : undefined,
             email: accountMode === 'new' ? newEmail.trim() : undefined,
             roomOrUnit: accountMode === 'new' ? newRoom.trim() : undefined,
+            joinDate: accountMode === 'new' ? newJoinDate : undefined,
+            accountStatus: accountMode === 'new' ? newAccountStatus : undefined,
             loginId: customLoginId.trim() || undefined,
             passwordMode,
             customPassword: passwordMode === 'custom' ? customPassword : undefined,
@@ -603,6 +609,8 @@ export function AdminPanel({
           setNewPhone('');
           setNewEmail('');
           setNewRoom('');
+          setNewJoinDate(dashboard.todayDate);
+          setNewAccountStatus('ACTIVE');
           setCustomLoginId('');
           setCustomPassword('');
           setIncludeOnboardOpening(false);
@@ -622,7 +630,7 @@ export function AdminPanel({
   const handleConfigureOpeningBalance = (e: FormEvent) => {
     e.preventDefault();
     if (!isMasterAdmin) {
-      setError('Only Master Admin (MRINAL) can configure opening balances.');
+      setError('Only the Administrator can configure opening balances.');
       return;
     }
     setError(null);
@@ -743,7 +751,7 @@ export function AdminPanel({
         `Current Net Balance: ${formatBDT(previewBal)} (${
           summary?.settlementStatus || (previewBal > 0 ? 'RECEIVABLE' : previewBal < 0 ? 'PAYABLE' : 'SETTLED')
         })`,
-        `Note: ${exitNoteInput.trim() || 'Final mess exit recorded by Master Admin'}`,
+        `Note: ${exitNoteInput.trim() || 'Final mess exit recorded by Administrator'}`,
       ],
       confirmLabel: 'Finalize Exit & Lock Account',
       destructive: true,
@@ -775,9 +783,9 @@ export function AdminPanel({
     if (!resetTargetUser || !isMasterAdmin) return;
     setError(null);
     setNotice(null);
-    if (resetPwdMode === 'custom' && resetCustomPwd.length < 8) {
+    if (resetPwdMode === 'custom' && resetCustomPwd.length < 10) {
       setError(
-        'Custom temporary password must be at least 8 characters with uppercase, lowercase, and a number.'
+        'Custom temporary password must be at least 10 characters with uppercase, lowercase, and a number.'
       );
       return;
     }
@@ -1049,7 +1057,7 @@ export function AdminPanel({
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `MRINAL_MESS_BACKUP_${dashboard.todayDate}.json`;
+      a.download = `THE_MESS_BACKUP_${dashboard.todayDate}.json`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -1092,7 +1100,7 @@ export function AdminPanel({
       open: true,
       title: 'Restore Database from Google Drive Backup',
       targetTab: `ALL ${DATABASE_SHEETS.length} MASTER SHEETS`,
-      description: `Validates schema and MRINAL Master Admin integrity in the selected Drive snapshot, then restores all ${DATABASE_SHEETS.length} spreadsheet tabs.`,
+      description: `Validates schema and Administrator integrity in the selected Drive snapshot, then restores all ${DATABASE_SHEETS.length} spreadsheet tabs.`,
       details: [
         `Backup File: ${file.name}`,
         `Created: ${formatDhakaDateTime(file.createdTime)}`,
@@ -1194,10 +1202,10 @@ export function AdminPanel({
     if (!onDisconnectWorkspace) return;
     setConfirmState({
       open: true,
-      title: 'Disconnect Owner Google Workspace Connection',
-      targetTab: 'SERVER SESSION & GOOGLE WORKSPACE',
+      title: 'Disconnect Database Workspace Connection',
+      targetTab: 'SERVER SESSION & WORKSPACE',
       description:
-        'Clears the server-side Google OAuth workspace connection and signs out the current Master Admin session. Spreadsheet data remains safe in your Google Drive.',
+        'Clears the active workspace binding and signs out the current Administrator session. Spreadsheet data remains preserved.',
       details: [
         `Spreadsheet: ${dashboard.inspection.spreadsheetTitle}`,
         `Sheets Preserved: ${DATABASE_SHEETS.length} tabs in Google Drive`,
@@ -1367,7 +1375,7 @@ export function AdminPanel({
 
         {loading ? (
           <div className="py-12 text-center text-xs text-slate-400">
-            Loading Master Admin Console from Google Sheets...
+            Loading Administrator Console from THE MESS Database...
           </div>
         ) : section === 'overview' ? (
           /* 1. Admin Overview */
@@ -1375,11 +1383,11 @@ export function AdminPanel({
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div>
                 <h2 className="font-display text-lg font-bold text-[#0B1324] dark:text-slate-100">
-                  Master Admin Control Center ({DATABASE_SHEETS.length} Sheets)
+                  Administrator Control Center ({DATABASE_SHEETS.length} Sheets)
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
                   Connected database: {dashboard.inspection.spreadsheetTitle}. Complete operational,
-                  lifecycle, reconciliation, and security authority for Master Admin MRINAL.
+                  lifecycle, reconciliation, and security authority for THE MESS Administrator.
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -1650,8 +1658,26 @@ export function AdminPanel({
                         value={newRoom}
                         onChange={(e) => setNewRoom(e.target.value)}
                         placeholder="Room / Seat (e.g. Room 302)"
-                        className="h-10 rounded-lg border border-slate-300 bg-white px-3 text-xs text-[#0B1324] sm:col-span-2 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                        className="h-10 rounded-lg border border-slate-300 bg-white px-3 text-xs text-[#0B1324] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                       />
+                      <input
+                        type="date"
+                        value={newJoinDate}
+                        onChange={(e) => setNewJoinDate(e.target.value)}
+                        title="Join Date"
+                        className="h-10 rounded-lg border border-slate-300 bg-white px-3 font-mono text-xs text-[#0B1324] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                      />
+                      <select
+                        value={newAccountStatus}
+                        onChange={(e) =>
+                          setNewAccountStatus(e.target.value as 'ACTIVE' | 'INACTIVE')
+                        }
+                        title="Account Status"
+                        className="h-10 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-[#0B1324] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                      >
+                        <option value="ACTIVE">Status: ACTIVE</option>
+                        <option value="INACTIVE">Status: INACTIVE</option>
+                      </select>
                     </div>
                   )}
 
@@ -1720,7 +1746,7 @@ export function AdminPanel({
                             type={showCustomPwd ? 'text' : 'password'}
                             value={customPassword}
                             onChange={(e) => setCustomPassword(e.target.value)}
-                            placeholder="Min 8 chars (Upper, lower, digit)"
+                            placeholder="Min 10 chars (Upper, lower, digit)"
                             required
                             className="h-10 w-full rounded-lg border border-slate-300 bg-white pl-3 pr-9 font-mono text-xs text-[#0B1324] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                           />
@@ -1907,7 +1933,7 @@ export function AdminPanel({
               </div>
             ) : (
               <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
-                Only Master Admin (MRINAL) may create member logins, configure opening balances, or
+                Only the Administrator may create member logins, configure opening balances, or
                 finalize exits.
               </div>
             )}
@@ -2051,15 +2077,15 @@ export function AdminPanel({
                   />
                   <select
                     value={editingMember.role}
-                    disabled={editingMember.username === 'MRINAL'}
+                    disabled={editingMember.role === 'MASTER_ADMIN'}
                     onChange={(e) =>
                       setEditingMember({ ...editingMember, role: e.target.value as UserRole })
                     }
                     className="h-9 rounded-lg border border-slate-300 bg-white px-2 text-xs font-semibold dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                   >
                     <option value="MEMBER">MEMBER</option>
-                    {editingMember.username === 'MRINAL' && (
-                      <option value="MASTER_ADMIN">MASTER_ADMIN</option>
+                    {editingMember.role === 'MASTER_ADMIN' && (
+                      <option value="MASTER_ADMIN">ADMINISTRATOR</option>
                     )}
                   </select>
                 </div>
@@ -2151,7 +2177,7 @@ export function AdminPanel({
                   {members.map((m) => {
                     const user = users.find((u) => u.username === m.username);
                     const lc = m.lifecycleState || 'ACTIVE';
-                    const isMrinal = m.username === 'MRINAL';
+                    const isMasterRow = m.role === 'MASTER_ADMIN';
                     return (
                       <tr key={m.memberId}>
                         <td className="px-4 py-3">
@@ -2203,7 +2229,7 @@ export function AdminPanel({
                               >
                                 Edit Profile
                               </button>
-                              {!isMrinal && lc === 'ACTIVE' && (
+                              {!isMasterRow && lc === 'ACTIVE' && (
                                 <button
                                   type="button"
                                   onClick={() => requestLifecycleTransition(m, 'SUSPEND')}
@@ -2212,7 +2238,7 @@ export function AdminPanel({
                                   <UserMinus className="h-3 w-3" /> Suspend
                                 </button>
                               )}
-                              {!isMrinal && lc === 'SUSPENDED' && (
+                              {!isMasterRow && lc === 'SUSPENDED' && (
                                 <button
                                   type="button"
                                   onClick={() => requestLifecycleTransition(m, 'REACTIVATE')}
@@ -2221,7 +2247,7 @@ export function AdminPanel({
                                   <UserCheck className="h-3 w-3" /> Reactivate
                                 </button>
                               )}
-                              {!isMrinal && lc !== 'EXITED' && (
+                              {!isMasterRow && lc !== 'EXITED' && (
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -2347,7 +2373,7 @@ export function AdminPanel({
                       type={showResetCustomPwd ? 'text' : 'password'}
                       value={resetCustomPwd}
                       onChange={(e) => setResetCustomPwd(e.target.value)}
-                      placeholder="New temporary password (8+ chars)"
+                      placeholder="New temporary password (10+ chars)"
                       required
                       className="h-9 w-full rounded-lg border border-slate-300 bg-white pl-3 pr-9 font-mono text-xs dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                     />
@@ -2389,7 +2415,7 @@ export function AdminPanel({
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                   {users.map((u) => {
-                    const isMrinal = u.username === 'MRINAL';
+                    const isMasterRow = u.role === 'MASTER_ADMIN';
                     return (
                       <tr key={u.userId}>
                         <td className="px-4 py-3">
@@ -2427,7 +2453,7 @@ export function AdminPanel({
                           </div>
                         </td>
                         <td className="px-4 py-3 text-right">
-                          {isMasterAdmin && !isMrinal ? (
+                          {isMasterAdmin && !isMasterRow ? (
                             <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
                               {!u.hasPassword ? (
                                 <button
@@ -2498,7 +2524,7 @@ export function AdminPanel({
                             </div>
                           ) : (
                             <span className="font-mono text-[11px] text-[#0F766E] dark:text-[#14B8A6]">
-                              Master Admin (Protected)
+                              Member (Admin) · Protected
                             </span>
                           )}
                         </td>
@@ -2899,7 +2925,7 @@ export function AdminPanel({
                       }
                       className="h-4 w-4 rounded border-slate-300 text-[#0F766E]"
                     />
-                    Require Master Admin approval for member-submitted deposits &amp; expenses
+                    Require Administrator approval for member-submitted deposits &amp; expenses
                   </label>
                   <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
                     <input
@@ -2913,7 +2939,7 @@ export function AdminPanel({
                       }
                       className="h-4 w-4 rounded border-slate-300 text-[#0F766E]"
                     />
-                    Auto-approve entries created directly by Master Admin (MRINAL)
+                    Auto-approve entries created directly by the Administrator
                   </label>
                   <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
                     <input
@@ -2977,7 +3003,7 @@ export function AdminPanel({
                     Lunch &amp; Dinner Cut-Off Schedules (Asia/Dhaka)
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Control daily schedule cut-off deadlines for members. Master Admin retains
+                    Control daily schedule cut-off deadlines for members. The Administrator retains
                     override capability at all times.
                   </p>
                 </div>
@@ -3311,7 +3337,7 @@ export function AdminPanel({
                 <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
                   Downloads all {DATABASE_SHEETS.length} Google Spreadsheet tabs (including salted
                   hashes, reconciliations, closings, disputes, and telemetry) as{' '}
-                  <span className="font-mono">MRINAL_MESS_BACKUP_V1</span>.
+                  <span className="font-mono">THE_MESS_BACKUP_V1</span>.
                 </p>
                 <button
                   type="button"
@@ -3330,7 +3356,7 @@ export function AdminPanel({
                 </div>
                 <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
                   Checks schema headers, format version, and an active{' '}
-                  <span className="font-mono">MRINAL</span> Master Admin record before unlocking
+                  <span className="font-mono">MASTER_ADMIN</span> record before unlocking
                   restore.
                 </p>
                 <label className="mt-4 inline-flex h-10 cursor-pointer items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 text-xs font-semibold text-[#0B1324] hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700">
@@ -3868,7 +3894,7 @@ export function AdminPanel({
                         }
                         className="h-4 w-4 rounded border-slate-300 text-[#0F766E]"
                       />
-                      Enable Maintenance Mode (Pauses member sign-ins; Master Admin stays active)
+                      Enable Maintenance Mode (Pauses member sign-ins; Administrator stays active)
                     </label>
                     <input
                       type="text"
@@ -3923,7 +3949,7 @@ export function AdminPanel({
                     Standalone Google Apps Script Deployment &amp; Maintenance Guide
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Deploy these files at script.google.com to run MRINAL MESS &amp; MEAL 2027
+                    Deploy these files at script.google.com to run THE MESS (MEAL 2027)
                     monthly email automation natively as a Google Apps Script Web App.
                   </p>
                 </div>
@@ -3935,7 +3961,7 @@ export function AdminPanel({
                   <ol className="list-decimal space-y-1 pl-4">
                     <li>
                       Open <span className="font-mono">script.google.com</span> and create a project
-                      named <span className="font-mono">MRINAL MESS</span>.
+                      named <span className="font-mono">THE MESS — MEAL 2027</span>.
                     </li>
                     <li>
                       Copy each <span className="font-mono">.gs</span> and{' '}

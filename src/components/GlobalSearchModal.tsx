@@ -64,7 +64,7 @@ export function GlobalSearchModal({
           section: 'profile',
           group: 'Members',
           title: `${m.fullName} (${m.username})`,
-          subtitle: `${m.role === 'MASTER_ADMIN' ? 'Master Admin' : 'Member'} · ${
+          subtitle: `${m.role === 'MASTER_ADMIN' ? 'Member (Admin) · Administrator' : 'Member'} · ${
             m.email || 'No email'
           }`,
           meta: m.roomOrUnit || m.memberId,
@@ -192,9 +192,7 @@ export function GlobalSearchModal({
         <div className="max-h-[420px] overflow-y-auto p-2">
           {!query.trim() ? (
             <div className="px-4 py-10 text-center text-xs text-slate-500 dark:text-slate-400">
-              Type a member username (<span className="font-mono">MRINAL</span>,{' '}
-              <span className="font-mono">SALMAN</span>, <span className="font-mono">SAJIB</span>),
-              transaction ID (<span className="font-mono">DEP-</span> /{' '}
+              Type a member name or Login ID, transaction ID (<span className="font-mono">DEP-</span> /{' '}
               <span className="font-mono">EXP-</span>), expense category, or date to search the
               current period.
             </div>

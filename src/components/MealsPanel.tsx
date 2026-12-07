@@ -19,7 +19,7 @@ export function MealsPanel({
   initialTab = 'schedule',
 }: MealsPanelProps) {
   const isClosed = dashboard.selectedMonthClosed;
-  const isMaster = currentUser.role === 'MASTER_ADMIN' && currentUser.username === 'MRINAL';
+  const isMaster = currentUser.role === 'MASTER_ADMIN';
   const myProfile = dashboard.members.find((m) => m.username === currentUser.username);
   const isMemberActive = !myProfile || myProfile.lifecycleState === 'ACTIVE';
 
@@ -234,7 +234,7 @@ export function MealsPanel({
           <Lock className="h-4 w-4 shrink-0" />
           <span>
             This accounting month is CLOSED &amp; LOCKED. Meal schedule changes and actual meal
-            logging for this period are disabled unless reopened by Master Admin MRINAL.
+            logging for this period are disabled unless reopened by the Administrator.
           </span>
         </div>
       )}
@@ -314,8 +314,8 @@ export function MealsPanel({
               {dashboard.cutoffState.dinnerLockedForMembers &&
                 `Today's Dinner closed at ${dashboard.cutoffState.dinnerCutoffTime}. `}
               {isMaster
-                ? 'Master Admin override is active — member will receive an in-app notification.'
-                : 'Only Master Admin MRINAL can override today’s locked cut-off.'}
+                ? 'Administrator override is active — member will receive an in-app notification.'
+                : 'Only the Administrator can override today’s locked cut-off.'}
             </div>
             {isMaster && (
               <span className="rounded-md border border-[#0F766E]/40 bg-white px-2 py-0.5 font-mono text-[10px] font-bold text-[#0F766E] dark:border-teal-700 dark:bg-slate-900 dark:text-[#14B8A6]">

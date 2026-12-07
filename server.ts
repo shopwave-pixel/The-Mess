@@ -109,22 +109,31 @@ import {
   type UserRole,
 } from './src/types/mess.ts';
 
+import {
+  getScriptProperty,
+  LOCAL_WORKSPACE_TOKEN,
+  localSpreadsheetExists,
+  setScriptProperty,
+} from './server/localWorkbook.ts';
+
 dotenv.config();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+const SPREADSHEET_PROPERTY_KEY = 'THE_MESS_SPREADSHEET_ID';
 const app = express();
 app.set('trust proxy', 1);
 app.use(express.json({ limit: '10mb' }));
 
-// Runtime memory index of created/connected MRINAL MESS spreadsheets (never persisted or exposed unauthenticated)
+// Runtime memory index of THE MESS workspace (persisted cleanly via Script Properties / localWorkbook)
 const activeSpreadsheetByIpOrSub = new Map<string, string>();
 let activeOwnerWorkspace: {
   spreadsheetId: string;
   ownerToken: string;
   updatedAt: number;
 } | null = null;
+let cachedServiceAccountToken: { token: string; expiresAt: number } | null = null;
 
 function registerOwnerWorkspace(spreadsheetId: string, ownerToken: string) {
   if (!spreadsheetId || !ownerToken) return;
@@ -133,6 +142,67 @@ function registerOwnerWorkspace(spreadsheetId: string, ownerToken: string) {
     ownerToken,
     updatedAt: Date.now(),
   };
+}
+
+async function getWorkspaceGoogleToken(): Promise<string> {
+  const saRaw = process.env.GOOGLE_SERVICE_ACCOUNT_JSON;
+  if (saRaw && saRaw.trim().startsWith('{')) {
+    if (cachedServiceAccountToken && cachedServiceAccountToken.expiresAt > Date.now() + 60_000) {
+      return cachedServiceAccountToken.token;
+    }
+    try {
+      const sa = JSON.parse(saRaw) as { client_email: string; private_key: string; token_uri?: string };
+      const nowSec = Math.floor(Date.now() / 1000);
+      const header = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
+      const claim = Buffer.from(
+        JSON.stringify({
+          iss: sa.client_email,
+          scope: 'https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/drive.file',
+          aud: sa.token_uri || 'https://oauth2.googleapis.com/token',
+          exp: nowSec + 3600,
+          iat: nowSec,
+        })
+      ).toString('base64url');
+      const unsigned = `${header}.${claim}`;
+      const signer = crypto.createSign('RSA-SHA256');
+      signer.update(unsigned);
+      const sig = signer.sign(sa.private_key, 'base64url');
+      const res = await fetch(sa.token_uri || 'https://oauth2.googleapis.com/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+          assertion: `${unsigned}.${sig}`,
+        }),
+      });
+      const data = (await res.json()) as { access_token?: string; expires_in?: number };
+      if (res.ok && data.access_token) {
+        cachedServiceAccountToken = {
+          token: data.access_token,
+          expiresAt: Date.now() + (Number(data.expires_in || 3600) * 1000),
+        };
+        return data.access_token;
+      }
+    } catch {
+      // Fall back safely to local workspace storage
+    }
+  }
+  return LOCAL_WORKSPACE_TOKEN;
+}
+
+async function resolveActiveSpreadsheetId(): Promise<string | null> {
+  if (activeOwnerWorkspace?.spreadsheetId) {
+    return activeOwnerWorkspace.spreadsheetId;
+  }
+  const savedId = getScriptProperty(SPREADSHEET_PROPERTY_KEY);
+  if (savedId) {
+    const token = await getWorkspaceGoogleToken();
+    if (token !== LOCAL_WORKSPACE_TOKEN || localSpreadsheetExists(savedId)) {
+      registerOwnerWorkspace(savedId, token);
+      return savedId;
+    }
+  }
+  return null;
 }
 
 const recentClientRequests = new Map<string, { expiresAt: number; payload: unknown }>();
@@ -201,52 +271,43 @@ interface AuthenticatedRequest extends Request {
   inspection?: SpreadsheetInspection;
 }
 
-function getGoogleToken(req: Request): string | null {
-  const auth = req.headers.authorization;
-  if (!auth || typeof auth !== 'string' || !auth.startsWith('Bearer ')) return null;
-  const token = auth.slice(7).trim();
-  return token.length > 10 ? token : null;
-}
-
-function requireGoogleToken(req: AuthenticatedRequest, res: Response, next: NextFunction) {
-  const token = getGoogleToken(req);
-  if (!token) {
-    res.status(401).json({ error: 'Google account authorization is required.' });
-    return;
-  }
-  req.googleToken = token;
-  req.hasClientGoogleToken = true;
-  next();
-}
-
-function requireWorkspaceGoogleToken(req: AuthenticatedRequest, res: Response, next: NextFunction) {
-  const clientToken = getGoogleToken(req);
-  if (clientToken) {
-    req.googleToken = clientToken;
-    req.hasClientGoogleToken = true;
-    next();
-    return;
-  }
-  if (activeOwnerWorkspace?.ownerToken) {
-    req.googleToken = activeOwnerWorkspace.ownerToken;
+async function requireSetupGoogleToken(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+  try {
+    const token = await getWorkspaceGoogleToken();
+    req.googleToken = token;
     req.hasClientGoogleToken = false;
     next();
-    return;
+  } catch (err) {
+    handleError(res, err);
   }
-  res.status(401).json({
-    error:
-      'Workspace database is not connected yet. Master Admin (MRINAL) must complete Owner Workspace Setup first.',
-    ownerSetupRequired: true,
-  });
+}
+
+async function requireWorkspaceGoogleToken(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+  try {
+    const token = await getWorkspaceGoogleToken();
+    const savedId = await resolveActiveSpreadsheetId();
+    if (!savedId) {
+      res.status(401).json({
+        error: 'Database setup has not been completed yet. Complete Step 1 in the Setup Wizard first.',
+        ownerSetupRequired: true,
+      });
+      return;
+    }
+    req.googleToken = token;
+    req.hasClientGoogleToken = false;
+    next();
+  } catch (err) {
+    handleError(res, err);
+  }
 }
 
 function resolveTargetSpreadsheetId(req: AuthenticatedRequest, rawCandidate?: unknown): string | null {
-  const explicit = extractSpreadsheetId(String(rawCandidate || ''));
-  if (!req.hasClientGoogleToken && activeOwnerWorkspace?.spreadsheetId) {
-    // Members sign in via Login ID + Password without client-side spreadsheet IDs; bind strictly to owner workspace
+  if (activeOwnerWorkspace?.spreadsheetId) {
     return activeOwnerWorkspace.spreadsheetId;
   }
-  return explicit || activeOwnerWorkspace?.spreadsheetId || null;
+  const propId = getScriptProperty(SPREADSHEET_PROPERTY_KEY);
+  if (propId) return propId;
+  return extractSpreadsheetId(String(rawCandidate || '')) || null;
 }
 
 function requireMessSession(req: AuthenticatedRequest, res: Response, next: NextFunction) {
@@ -274,17 +335,7 @@ async function resolveSpreadsheetContext(
 }> {
   const inspection = await inspectSpreadsheet(req.googleToken!, spreadsheetId);
   if (!inspection.schemaComplete) {
-    throw new SheetsApiError('Spreadsheet is missing required MRINAL MESS schema sheets.', 400);
-  }
-  if (req.hasClientGoogleToken && req.googleToken) {
-    registerOwnerWorkspace(spreadsheetId, req.googleToken);
-  }
-  if (inspection.settings.maintenanceMode && req.messUser!.username !== 'MRINAL') {
-    throw new SheetsApiError(
-      inspection.settings.maintenanceMessage ||
-        'System is undergoing scheduled maintenance by Master Admin. Please try again shortly.',
-      503
-    );
+    throw new SheetsApiError('Database is missing required THE MESS schema sheets.', 400);
   }
   const [users, members, allPerms] = await Promise.all([
     readUsers(req.googleToken!, spreadsheetId),
@@ -294,10 +345,18 @@ async function resolveSpreadsheetContext(
 
   const account = users.find((u) => u.username === req.messUser!.username);
   if (!account || account.status === 'INACTIVE' || account.status === 'LOCKED') {
-    throw new SheetsApiError('Account is disabled or locked. Contact Master Admin (MRINAL).', 403);
+    throw new SheetsApiError('Account is disabled or locked. Contact the Administrator.', 403);
+  }
+  const isMasterAccount = account.role === 'MASTER_ADMIN';
+  if (inspection.settings.maintenanceMode && !isMasterAccount) {
+    throw new SheetsApiError(
+      inspection.settings.maintenanceMessage ||
+        'System is undergoing scheduled maintenance by the Administrator. Please try again shortly.',
+      503
+    );
   }
   const member = members.find((m) => m.username === req.messUser!.username);
-  if (member && account.username !== 'MRINAL') {
+  if (member && !isMasterAccount) {
     if (member.lifecycleState === 'EXITED') {
       throw new SheetsApiError(
         'This member account has exited and been finalized. Historical records remain preserved.',
@@ -306,7 +365,7 @@ async function resolveSpreadsheetContext(
     }
     if (member.lifecycleState === 'SUSPENDED' || member.status === 'INACTIVE') {
       throw new SheetsApiError(
-        'Member account is suspended or disabled. Contact Master Admin (MRINAL).',
+        'Member account is suspended or disabled. Contact the Administrator.',
         403
       );
     }
@@ -315,8 +374,9 @@ async function resolveSpreadsheetContext(
     throw new SheetsApiError('Password change is required on first login before accessing workspace data.', 403);
   }
 
+  req.messUser!.role = account.role;
   const permissions =
-    req.messUser!.username === 'MRINAL'
+    isMasterAccount
       ? { ...MASTER_ADMIN_PERMISSIONS }
       : allPerms[req.messUser!.username] || { ...DEFAULT_MEMBER_PERMISSIONS };
 
@@ -332,20 +392,28 @@ async function resolveSpreadsheetContext(
   };
 }
 
-function assertPerm(permissions: PermissionMap, key: PermissionKey, role: string, username: string) {
-  if (role === 'MASTER_ADMIN' && username === 'MRINAL') return;
+function assertPerm(permissions: PermissionMap, key: PermissionKey, role: string, _username?: string) {
+  if (role === 'MASTER_ADMIN') return;
   if (!permissions[key]) {
-    throw new SheetsApiError(`Permission denied (${key}). Contact MRINAL.`, 403);
+    throw new SheetsApiError(`Permission denied (${key}). Contact the Administrator.`, 403);
   }
 }
 
 function assertMasterAdminOnly(req: AuthenticatedRequest) {
-  if (!req.messUser || req.messUser.role !== 'MASTER_ADMIN' || req.messUser.username !== 'MRINAL') {
+  if (!req.messUser || req.messUser.role !== 'MASTER_ADMIN') {
     throw new SheetsApiError(
-      'Only Master Admin (MRINAL) is authorized to create or manage member accounts and credentials.',
+      'Only the Administrator is authorized to perform this action.',
       403
     );
   }
+}
+
+function resolveMasterAdminTarget(
+  membersOrUsers: Array<{ username: string; role?: string }>,
+  fallback = '__SYSTEM_ADMIN__'
+): string {
+  const admin = membersOrUsers.find((entry) => entry.role === 'MASTER_ADMIN');
+  return admin?.username || fallback;
 }
 
 function handleError(res: Response, err: unknown) {
@@ -365,26 +433,67 @@ function getClientIp(req: Request): string {
   return req.ip || 'unknown';
 }
 
-// 1. Create Brand-New "MRINAL MESS — MASTER DATABASE" Google Spreadsheet
-app.post('/api/sheets/create-master-db', requireGoogleToken, async (req: AuthenticatedRequest, res) => {
+// 1. Setup Wizard Step 1: Create "THE MESS — MEAL 2027 DATABASE" (idempotent, never overwrites existing DB)
+async function handleCreateDatabase(req: AuthenticatedRequest, res: Response) {
+  const token = req.googleToken!;
+  const existingId = await resolveActiveSpreadsheetId();
+  if (existingId) {
+    try {
+      const existingInspection = await ensureMasterSchema(token, existingId);
+      setScriptProperty(SPREADSHEET_PROPERTY_KEY, existingInspection.spreadsheetId);
+      registerOwnerWorkspace(existingInspection.spreadsheetId, token);
+      res.json({
+        ok: true,
+        alreadyExists: true,
+        message: 'Existing database detected and verified safely without overwriting data.',
+        inspection: existingInspection,
+      });
+      return;
+    } catch {
+      // Proceed to create fresh database if stored ID cannot be resolved
+    }
+  }
+
+  const inspection = await createMasterSpreadsheet(token);
+  setScriptProperty(SPREADSHEET_PROPERTY_KEY, inspection.spreadsheetId);
+  const clientKey = String(req.headers['x-client-key'] || getClientIp(req));
+  activeSpreadsheetByIpOrSub.set(clientKey, inspection.spreadsheetId);
+  registerOwnerWorkspace(inspection.spreadsheetId, token);
+  res.json({
+    ok: true,
+    alreadyExists: false,
+    message: 'Database "THE MESS — MEAL 2027 DATABASE" created successfully.',
+    inspection,
+  });
+}
+
+app.post('/api/setup/create-database', requireSetupGoogleToken, async (req: AuthenticatedRequest, res) => {
   try {
-    const inspection = await createMasterSpreadsheet(req.googleToken!);
-    const clientKey = String(req.headers['x-client-key'] || getClientIp(req));
-    activeSpreadsheetByIpOrSub.set(clientKey, inspection.spreadsheetId);
-    registerOwnerWorkspace(inspection.spreadsheetId, req.googleToken!);
-    res.json({ inspection });
+    await handleCreateDatabase(req, res);
   } catch (err) {
     handleError(res, err);
   }
 });
 
-// 2. Public non-sensitive workspace readiness status (no spreadsheetId or token exposure)
+app.post('/api/sheets/create-master-db', requireSetupGoogleToken, async (req: AuthenticatedRequest, res) => {
+  try {
+    await handleCreateDatabase(req, res);
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+
+// 2. Public non-sensitive workspace readiness status (auto-detects existing database & admin setup)
 app.get('/api/sheets/workspace-status', async (_req, res) => {
-  if (!activeOwnerWorkspace?.spreadsheetId || !activeOwnerWorkspace?.ownerToken) {
+  const savedId = await resolveActiveSpreadsheetId();
+  if (!savedId) {
     res.json({
       initialized: false,
+      databaseCreated: false,
       hasAdminAccount: false,
-      brandName: 'MEAL 2027',
+      spreadsheetTitle: '',
+      brandName: 'THE MESS',
+      tagline: 'MEAL 2027 · Smart Mess Management',
       maintenanceMode: false,
       maintenanceMessage: '',
       ownerConnected: false,
@@ -392,14 +501,16 @@ app.get('/api/sheets/workspace-status', async (_req, res) => {
     return;
   }
   try {
-    const insp = await inspectSpreadsheet(
-      activeOwnerWorkspace.ownerToken,
-      activeOwnerWorkspace.spreadsheetId
-    );
+    const token = await getWorkspaceGoogleToken();
+    const insp = await inspectSpreadsheet(token, savedId);
+    registerOwnerWorkspace(savedId, token);
     res.json({
-      initialized: insp.schemaComplete,
+      initialized: Boolean(insp.schemaComplete && insp.hasAdminAccount),
+      databaseCreated: Boolean(insp.schemaComplete),
       hasAdminAccount: insp.hasAdminAccount,
-      brandName: insp.settings.brandName || 'MEAL 2027',
+      spreadsheetTitle: insp.spreadsheetTitle || 'THE MESS — MEAL 2027 DATABASE',
+      brandName: insp.settings.brandName || 'THE MESS',
+      tagline: 'MEAL 2027 · Smart Mess Management',
       maintenanceMode: insp.settings.maintenanceMode,
       maintenanceMessage: insp.settings.maintenanceMessage,
       ownerConnected: true,
@@ -408,8 +519,11 @@ app.get('/api/sheets/workspace-status', async (_req, res) => {
     activeOwnerWorkspace = null;
     res.json({
       initialized: false,
+      databaseCreated: false,
       hasAdminAccount: false,
-      brandName: 'MEAL 2027',
+      spreadsheetTitle: '',
+      brandName: 'THE MESS',
+      tagline: 'MEAL 2027 · Smart Mess Management',
       maintenanceMode: false,
       maintenanceMessage: '',
       ownerConnected: false,
@@ -417,32 +531,27 @@ app.get('/api/sheets/workspace-status', async (_req, res) => {
   }
 });
 
-// 2b. Get runtime-remembered spreadsheet ID if owner connected in this session
-app.get('/api/sheets/session-db', requireGoogleToken, (req, res) => {
-  const clientKey = String(req.headers['x-client-key'] || getClientIp(req));
-  res.json({
-    spreadsheetId:
-      activeSpreadsheetByIpOrSub.get(clientKey) || activeOwnerWorkspace?.spreadsheetId || '',
-  });
-});
-
-// 2c. Owner unlink workspace session
-app.post('/api/sheets/disconnect-owner', requireMessSession, (req: AuthenticatedRequest, res) => {
+// 2b. Get runtime-remembered spreadsheet ID (Administrator only once initialized)
+app.get('/api/sheets/session-db', requireWorkspaceGoogleToken, requireMessSession, (req: AuthenticatedRequest, res) => {
   try {
     assertMasterAdminOnly(req);
-    activeOwnerWorkspace = null;
-    res.json({ ok: true });
+    const clientKey = String(req.headers['x-client-key'] || getClientIp(req));
+    res.json({
+      spreadsheetId:
+        activeSpreadsheetByIpOrSub.get(clientKey) || activeOwnerWorkspace?.spreadsheetId || '',
+    });
   } catch (err) {
     handleError(res, err);
   }
 });
 
-// 3. Inspect or Upgrade an Existing "MRINAL MESS — MASTER DATABASE"
-app.post('/api/sheets/inspect', requireGoogleToken, async (req: AuthenticatedRequest, res) => {
+// 2c. Administrator inspect/upgrade schema
+app.post('/api/sheets/inspect', requireSetupGoogleToken, requireMessSession, async (req: AuthenticatedRequest, res) => {
   try {
-    const spreadsheetId = extractSpreadsheetId(String(req.body?.spreadsheetUrlOrId || ''));
+    assertMasterAdminOnly(req);
+    const spreadsheetId = extractSpreadsheetId(String(req.body?.spreadsheetUrlOrId || '')) || (await resolveActiveSpreadsheetId());
     if (!spreadsheetId) {
-      res.status(400).json({ error: 'Enter a valid Google Spreadsheet URL or ID.' });
+      res.status(400).json({ error: 'Enter a valid Spreadsheet ID.' });
       return;
     }
     const ensure = Boolean(req.body?.ensureSchema);
@@ -450,8 +559,7 @@ app.post('/api/sheets/inspect', requireGoogleToken, async (req: AuthenticatedReq
       ? await ensureMasterSchema(req.googleToken!, spreadsheetId)
       : await inspectSpreadsheet(req.googleToken!, spreadsheetId);
 
-    const clientKey = String(req.headers['x-client-key'] || getClientIp(req));
-    activeSpreadsheetByIpOrSub.set(clientKey, inspection.spreadsheetId);
+    setScriptProperty(SPREADSHEET_PROPERTY_KEY, inspection.spreadsheetId);
     registerOwnerWorkspace(inspection.spreadsheetId, req.googleToken!);
     res.json({ inspection });
   } catch (err) {
@@ -459,13 +567,14 @@ app.post('/api/sheets/inspect', requireGoogleToken, async (req: AuthenticatedReq
   }
 });
 
-// 4. First-Time Master Admin (MRINAL) Setup (with optional Initial Opening Balances)
-app.post('/api/auth/setup-admin', requireGoogleToken, async (req: AuthenticatedRequest, res) => {
+// 4. Setup Wizard Step 2: Create Administrator Account (forces MUST_CHANGE_PASSWORD = TRUE on first login)
+app.post('/api/auth/setup-admin', requireSetupGoogleToken, async (req: AuthenticatedRequest, res) => {
   try {
-    const spreadsheetId = resolveTargetSpreadsheetId(req, req.body?.spreadsheetId);
-    const adminPassword = String(req.body?.adminPassword || '');
-    const fullName = String(req.body?.fullName || 'Mrinal').trim().slice(0, 80) || 'Mrinal';
-    const requestedLoginId = normalizeLoginId(req.body?.loginId || 'MRINAL001');
+    const spreadsheetId = (await resolveActiveSpreadsheetId()) || resolveTargetSpreadsheetId(req, req.body?.spreadsheetId);
+    const adminPassword = String(req.body?.password ?? req.body?.adminPassword ?? '');
+    const confirmPassword = req.body?.confirmPassword !== undefined ? String(req.body.confirmPassword) : adminPassword;
+    const adminDisplayName = String(req.body?.adminDisplayName ?? req.body?.fullName ?? '').trim().slice(0, 80);
+    const requestedLoginId = normalizeLoginId(req.body?.loginId || '');
     const openingBalances = Array.isArray(req.body?.openingBalances)
       ? (req.body.openingBalances as Array<{
           username: string;
@@ -477,11 +586,19 @@ app.post('/api/auth/setup-admin', requireGoogleToken, async (req: AuthenticatedR
       : [];
 
     if (!spreadsheetId) {
-      res.status(400).json({ error: 'Spreadsheet ID is required.' });
+      res.status(400).json({ error: 'Please complete Step 1 (Create Database) before creating the Admin account.' });
+      return;
+    }
+    if (!adminDisplayName || adminDisplayName.length < 2) {
+      res.status(400).json({ error: 'Admin Display Name is required (at least 2 characters).' });
       return;
     }
     if (!requestedLoginId || requestedLoginId.length < 4) {
-      res.status(400).json({ error: 'Admin Login ID must be at least 4 alphanumeric characters (e.g., MRINAL001).' });
+      res.status(400).json({ error: 'Admin Login ID must be at least 4 alphanumeric characters (e.g., ADMIN001).' });
+      return;
+    }
+    if (adminPassword !== confirmPassword) {
+      res.status(400).json({ error: 'Password and Confirm Password do not match.' });
       return;
     }
     const pwdErr = validatePasswordStrength(adminPassword);
@@ -493,82 +610,93 @@ app.post('/api/auth/setup-admin', requireGoogleToken, async (req: AuthenticatedR
     const inspection = await ensureMasterSchema(req.googleToken!, spreadsheetId);
     registerOwnerWorkspace(spreadsheetId, req.googleToken!);
     if (inspection.hasAdminAccount) {
-      res.status(409).json({ error: 'Master Admin (MRINAL) is already initialized.' });
+      res.status(409).json({ error: 'Administrator account is already configured. Setup Wizard is locked.' });
       return;
     }
 
     const existingUsers = await readUsers(req.googleToken!, spreadsheetId);
     const existingMembers = await readMembers(req.googleToken!, spreadsheetId);
+    const adminUsername = normalizeUsername(requestedLoginId) || 'ADMIN';
     const adminHash = await hashPassword(adminPassword);
     const now = new Date().toISOString();
 
-    const mrinalMem = existingMembers.find((m) => m.username === 'MRINAL');
-    if (mrinalMem) {
-      await upsertMemberProfile(
-        req.googleToken!,
-        spreadsheetId,
-        { ...mrinalMem, fullName, updatedBy: 'MRINAL', updatedAt: now },
-        mrinalMem.rowNumber
-      );
-    }
+    const existingAdminMem = existingMembers.find((m) => m.role === 'MASTER_ADMIN') || existingMembers.find((m) => m.username === adminUsername);
+    const memberId = existingAdminMem?.memberId || 'MEM-001';
+    const userId = existingUsers.find((u) => u.role === 'MASTER_ADMIN')?.userId || 'USR-001';
 
-    const mrinalUser = existingUsers.find((u) => u.username === 'MRINAL');
+    await upsertMemberProfile(
+      req.googleToken!,
+      spreadsheetId,
+      {
+        memberId,
+        username: existingAdminMem?.username || adminUsername,
+        fullName: adminDisplayName,
+        phone: existingAdminMem?.phone || '',
+        email: existingAdminMem?.email || '',
+        roomOrUnit: existingAdminMem?.roomOrUnit || '',
+        role: 'MASTER_ADMIN',
+        status: 'ACTIVE',
+        joinedAt: existingAdminMem?.joinedAt || now.slice(0, 10),
+        createdBy: 'SYSTEM',
+        createdAt: existingAdminMem?.createdAt || now,
+        updatedBy: adminUsername,
+        updatedAt: now,
+        lifecycleState: 'ACTIVE',
+        exitDate: '',
+        finalBalance: null,
+        settlementStatus: '',
+      },
+      existingAdminMem?.rowNumber
+    );
+
+    const existingAdminUser = existingUsers.find((u) => u.role === 'MASTER_ADMIN');
     await upsertUserRecord(
       req.googleToken!,
       spreadsheetId,
       {
-        userId: mrinalUser?.userId || 'USR-001',
-        memberId: mrinalMem?.memberId || 'MEM-001',
+        userId,
+        memberId,
         loginId: requestedLoginId,
-        username: 'MRINAL',
+        username: existingAdminMem?.username || adminUsername,
         role: 'MASTER_ADMIN',
         status: 'ACTIVE',
         passwordHash: adminHash,
-        mustChangePassword: false,
+        mustChangePassword: true,
         failedAttempts: 0,
         lockedUntil: '',
-        lastLoginAt: now,
+        lastLoginAt: '',
         resetTokenHash: '',
         resetExpiresAt: '',
         createdBy: 'SYSTEM',
-        createdAt: mrinalUser?.createdAt || now,
-        updatedBy: 'MRINAL',
+        createdAt: existingAdminUser?.createdAt || now,
+        updatedBy: adminUsername,
         updatedAt: now,
       },
-      mrinalUser?.rowNumber
+      existingAdminUser?.rowNumber
     );
 
-    for (const [idx, mem] of (['SALMAN', 'SAJIB'] as const).entries()) {
-      if (!existingUsers.some((u) => u.username === mem)) {
-        const memRec = existingMembers.find((m) => m.username === mem);
-        await upsertUserRecord(req.googleToken!, spreadsheetId, {
-          userId: `USR-00${idx + 2}`,
-          memberId: memRec?.memberId || `MEM-00${idx + 2}`,
-          loginId: '',
-          username: mem,
-          role: 'MEMBER',
-          status: 'UNCLAIMED',
-          passwordHash: '',
-          mustChangePassword: true,
-          failedAttempts: 0,
-          lockedUntil: '',
-          lastLoginAt: '',
-          resetTokenHash: '',
-          resetExpiresAt: '',
-          createdBy: 'SYSTEM',
-          createdAt: now,
-          updatedBy: 'SYSTEM',
-          updatedAt: now,
-        });
+    // Ensure PERMISSIONS sheet includes the Administrator row
+    const finalUsername = existingAdminMem?.username || adminUsername;
+    const permHeaders = ['username', ...Object.keys(MASTER_ADMIN_PERMISSIONS)];
+    await (await import('./server/sheetsClient.ts')).sheetsFetch(
+      req.googleToken!,
+      `/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(`'PERMISSIONS'!A1`)}?valueInputOption=RAW`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({
+          values: [
+            permHeaders,
+            [finalUsername, ...permHeaders.slice(1).map(() => 'TRUE')],
+          ],
+        }),
       }
-    }
+    );
 
     const { todayDate } = getDhakaClock();
     for (const ob of openingBalances) {
       const uname = normalizeUsername(ob.username);
       const amt = Number(ob.amount);
-      const memRec = existingMembers.find((m) => m.username === uname);
-      if (!memRec || !Number.isFinite(amt) || amt <= 0) continue;
+      if (!uname || !Number.isFinite(amt) || amt <= 0) continue;
       const dir = ob.direction === 'PAYABLE' ? 'PAYABLE' : 'RECEIVABLE';
       const signed = dir === 'PAYABLE' ? -Math.abs(amt) : Math.abs(amt);
       const obDate = /^\d{4}-\d{2}-\d{2}$/.test(String(ob.openingDate || ''))
@@ -577,52 +705,30 @@ app.post('/api/auth/setup-admin', requireGoogleToken, async (req: AuthenticatedR
       const desc = String(ob.description || `Initial ${dir.toLowerCase()} opening balance`).trim().slice(0, 180);
       await addAdjustmentRecord(req.googleToken!, spreadsheetId, {
         month: obDate.slice(0, 7),
-        memberId: memRec.memberId,
-        username: uname,
+        memberId,
+        username: finalUsername,
         type: 'OPENING_BALANCE',
         amount: Number(signed.toFixed(2)),
-        reason: `[OPENING BALANCE | ${obDate} | Approved by MRINAL] ${desc}`,
+        reason: `[OPENING BALANCE | ${obDate} | Approved by ${finalUsername}] ${desc}`,
         sourceClosingId: `OPEN-${obDate}`,
-        actor: 'MRINAL',
+        actor: finalUsername,
       });
     }
 
-    await Promise.all([
-      appendActivityLog(req.googleToken!, spreadsheetId, {
-        actor: 'MRINAL',
-        module: 'SYSTEM',
-        action: 'INITIALIZE_ADMIN',
-        recordId: requestedLoginId,
-        details: `Initialized Master Admin credentials (${requestedLoginId}) and seeded SALMAN & SAJIB profiles.`,
-        outcome: 'SUCCESS',
-      }),
-      appendLoginHistory(req.googleToken!, spreadsheetId, {
-        username: `${requestedLoginId} (MRINAL)`,
-        role: 'MASTER_ADMIN',
-        outcome: 'SUCCESS',
-        reason: 'Initial Master Admin setup',
-      }),
-    ]);
-
-    const { token, expiresAt } = signSessionToken(
-      'MRINAL',
-      'MASTER_ADMIN',
-      inspection.settings.sessionTtlMinutes
-    );
+    await appendActivityLog(req.googleToken!, spreadsheetId, {
+      actor: finalUsername,
+      module: 'SYSTEM',
+      action: 'INITIALIZE_ADMIN',
+      recordId: requestedLoginId,
+      details: `Initialized Administrator account (${adminDisplayName} · ${requestedLoginId}) with MUST_CHANGE_PASSWORD=TRUE.`,
+      outcome: 'SUCCESS',
+    });
 
     res.json({
-      token,
-      user: {
-        userId: mrinalUser?.userId || 'USR-001',
-        memberId: mrinalMem?.memberId || 'MEM-001',
-        loginId: requestedLoginId,
-        username: 'MRINAL',
-        fullName,
-        role: 'MASTER_ADMIN',
-        mustChangePassword: false,
-        permissions: { ...MASTER_ADMIN_PERMISSIONS },
-        expiresAt,
-      },
+      ok: true,
+      adminDisplayName,
+      loginId: requestedLoginId,
+      mustChangePassword: true,
       inspection: await inspectSpreadsheet(req.googleToken!, spreadsheetId),
     });
   } catch (err) {
@@ -694,13 +800,14 @@ app.post('/api/auth/login', requireWorkspaceGoogleToken, async (req: Authenticat
       });
       res.status(401).json({
         error: account
-          ? 'This member account has not been activated yet. Ask Master Admin (MRINAL) to issue credentials.'
+          ? 'This member account has not been activated yet. Contact the Administrator to issue credentials.'
           : 'Invalid Login ID or password.',
       });
       return;
     }
 
-    if (member && member.lifecycleState === 'EXITED' && account.username !== 'MRINAL') {
+    const isMasterAccount = account.role === 'MASTER_ADMIN';
+    if (member && member.lifecycleState === 'EXITED' && !isMasterAccount) {
       await appendLoginHistory(req.googleToken!, spreadsheetId, {
         username: `${account.loginId || account.username} (${account.username})`,
         role: account.role,
@@ -715,31 +822,31 @@ app.post('/api/auth/login', requireWorkspaceGoogleToken, async (req: Authenticat
 
     if (
       account.status === 'INACTIVE' ||
-      (member && (member.status === 'INACTIVE' || member.lifecycleState === 'SUSPENDED') && account.username !== 'MRINAL')
+      (member && (member.status === 'INACTIVE' || member.lifecycleState === 'SUSPENDED') && !isMasterAccount)
     ) {
       await appendLoginHistory(req.googleToken!, spreadsheetId, {
         username: `${account.loginId || account.username} (${account.username})`,
         role: account.role,
         outcome: 'DENIED',
-        reason: 'Account suspended or disabled by Master Admin',
+        reason: 'Account suspended or disabled by Administrator',
       });
       res.status(403).json({
-        error: 'This account is suspended or disabled. Contact Master Admin (MRINAL) to reactivate it.',
+        error: 'This account is suspended or disabled. Contact the Administrator to reactivate it.',
       });
       return;
     }
 
-    if (inspection.settings.maintenanceMode && account.username !== 'MRINAL') {
+    if (inspection.settings.maintenanceMode && !isMasterAccount) {
       await appendLoginHistory(req.googleToken!, spreadsheetId, {
         username: `${account.loginId || account.username} (${account.username})`,
         role: account.role,
         outcome: 'DENIED',
-        reason: 'Maintenance mode active (MRINAL only)',
+        reason: 'Maintenance mode active (Administrator only)',
       });
       res.status(503).json({
         error:
           inspection.settings.maintenanceMessage ||
-          'System is undergoing scheduled maintenance by Master Admin. Please try again shortly.',
+          'System is undergoing scheduled maintenance by the Administrator. Please try again shortly.',
         maintenanceMode: true,
       });
       return;
@@ -827,7 +934,7 @@ app.post('/api/auth/login', requireWorkspaceGoogleToken, async (req: Authenticat
 
     const allPerms = await readAllPermissions(req.googleToken!, spreadsheetId);
     const permissions =
-      account.username === 'MRINAL'
+      isMasterAccount
         ? { ...MASTER_ADMIN_PERMISSIONS }
         : allPerms[account.username] || { ...DEFAULT_MEMBER_PERMISSIONS };
 
@@ -837,7 +944,7 @@ app.post('/api/auth/login', requireWorkspaceGoogleToken, async (req: Authenticat
         role: account.role,
         outcome: 'SUCCESS',
         reason: account.mustChangePassword
-          ? 'Authenticated with temporary password (rotation required)'
+          ? 'Authenticated (password change required)'
           : 'Credentials verified',
       }),
       appendActivityLog(req.googleToken!, spreadsheetId, {
@@ -912,7 +1019,7 @@ app.post('/api/auth/reset-password', requireWorkspaceGoogleToken, async (req: Au
     }
     if (new Date(account.resetExpiresAt).getTime() <= Date.now()) {
       recordLoginFailure(throttleKey);
-      res.status(400).json({ error: 'One-time code expired. Ask MRINAL for new credentials.' });
+      res.status(400).json({ error: 'One-time code expired. Ask the Administrator for new credentials.' });
       return;
     }
 
@@ -982,9 +1089,8 @@ app.post('/api/auth/logout', async (req, res) => {
     typeof req.headers['x-mess-session'] === 'string' ? req.headers['x-mess-session'].trim() : '';
   const verified = verifySessionToken(token);
   revokeSessionToken(token);
-  const googleToken = getGoogleToken(req) || activeOwnerWorkspace?.ownerToken || '';
-  const spreadsheetId =
-    resolveTargetSpreadsheetId(req, req.body?.spreadsheetId) || activeOwnerWorkspace?.spreadsheetId || '';
+  const googleToken = await getWorkspaceGoogleToken();
+  const spreadsheetId = (await resolveActiveSpreadsheetId()) || '';
   if (verified && googleToken && spreadsheetId) {
     await appendLoginHistory(googleToken, spreadsheetId, {
       username: verified.username,
@@ -1006,8 +1112,13 @@ app.post(
       const spreadsheetId = resolveTargetSpreadsheetId(req, req.body?.spreadsheetId);
       const currentPassword = String(req.body?.currentPassword || '');
       const newPassword = String(req.body?.newPassword || '');
+      const confirmPassword = req.body?.confirmPassword !== undefined ? String(req.body.confirmPassword) : newPassword;
       if (!spreadsheetId || !currentPassword || !newPassword) {
         res.status(400).json({ error: 'Current password and new password are required.' });
+        return;
+      }
+      if (newPassword !== confirmPassword) {
+        res.status(400).json({ error: 'New password and confirmation do not match.' });
         return;
       }
       const pwdErr = validatePasswordStrength(newPassword);
@@ -1023,16 +1134,17 @@ app.post(
       ]);
       const account = users.find((u) => u.username === req.messUser!.username);
       const member = account ? members.find((m) => m.username === account.username) : undefined;
+      const isMasterAccount = account?.role === 'MASTER_ADMIN';
       if (
         !account ||
         account.status === 'INACTIVE' ||
-        (member && member.status === 'INACTIVE' && account.username !== 'MRINAL')
+        (member && member.status === 'INACTIVE' && !isMasterAccount)
       ) {
         res.status(403).json({ error: 'Account is disabled or unavailable.' });
         return;
       }
       if (account.lockedUntil && new Date(account.lockedUntil).getTime() > Date.now()) {
-        res.status(429).json({ error: 'Account is temporarily locked. Contact Master Admin (MRINAL).' });
+        res.status(429).json({ error: 'Account is temporarily locked. Contact the Administrator.' });
         return;
       }
       if (!(await verifyPassword(currentPassword, account.passwordHash))) {
@@ -1041,7 +1153,7 @@ app.post(
       }
       if (account.mustChangePassword && newPassword === currentPassword) {
         res.status(400).json({
-          error: 'New password must be different from your temporary password.',
+          error: 'New password must be different from your current/temporary password.',
         });
         return;
       }
@@ -1090,14 +1202,14 @@ app.post(
         }),
       ]);
 
-      res.json({ ok: true, token: freshToken, expiresAt });
+      res.json({ ok: true, token: freshToken, expiresAt, mustChangePassword: false });
     } catch (err) {
       handleError(res, err);
     }
   }
 );
 
-// Helper for scheduled/manual Google Drive backup execution
+// Helper for scheduled/manual Drive backup execution
 async function executeDriveBackupJob(
   googleToken: string,
   spreadsheetId: string,
@@ -1108,7 +1220,7 @@ async function executeDriveBackupJob(
   const { todayDate } = getDhakaClock();
   const backup = await exportFullBackup(googleToken, spreadsheetId, actor, inspection.spreadsheetTitle);
   const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-  const fileName = `MRINAL_MESS_${isAuto ? 'AUTO' : 'MANUAL'}_BACKUP_${todayDate}_${stamp}.json`;
+  const fileName = `THE_MESS_${isAuto ? 'AUTO' : 'MANUAL'}_BACKUP_${todayDate}_${stamp}.json`;
   const uploaded = await uploadBackupJsonToDrive(googleToken, backup, fileName);
 
   const nextSettings: MessSettings = {
@@ -1140,7 +1252,7 @@ async function executeDriveBackupJob(
   return uploaded;
 }
 
-// 9. Dashboard Aggregation (+ Automatic Daily Drive Backup Check for Master Admin)
+// 9. Dashboard Aggregation (+ Automatic Daily Backup Check for Administrator)
 app.get(
   '/api/mess/dashboard',
   requireWorkspaceGoogleToken,
@@ -1156,7 +1268,7 @@ app.get(
       const ctx = await resolveSpreadsheetContext(req, spreadsheetId);
       assertPerm(ctx.permissions, 'view_dashboard', req.messUser!.role, req.messUser!.username);
 
-      const isMaster = req.messUser!.role === 'MASTER_ADMIN' && req.messUser!.username === 'MRINAL';
+      const isMaster = req.messUser!.role === 'MASTER_ADMIN';
       const { todayDate, dhakaTimeHHMM } = getDhakaClock();
       const s = ctx.inspection.settings;
       const autoKey = `${spreadsheetId}:${todayDate}`;
@@ -1271,7 +1383,7 @@ app.post(
       }
 
       const ctx = await resolveSpreadsheetContext(req, spreadsheetId);
-      const isMaster = req.messUser!.username === 'MRINAL';
+      const isMaster = req.messUser!.role === 'MASTER_ADMIN';
       if (!isMaster) {
         if (kind === 'DEPOSIT') {
           if (!ctx.permissions.add_own_deposits && !ctx.permissions.edit_own_deposits && !ctx.permissions.edit_others_deposits) {
@@ -1331,7 +1443,7 @@ app.get(
         return;
       }
       const ctx = await resolveSpreadsheetContext(req, spreadsheetId);
-      const isMaster = req.messUser!.role === 'MASTER_ADMIN' && req.messUser!.username === 'MRINAL';
+      const isMaster = req.messUser!.role === 'MASTER_ADMIN';
       const allData = await readAllMessData(req.googleToken!, spreadsheetId, 'ALL', req.messUser!.username);
       const dep = allData.deposits.find((d) => d.receiptFileId === fileId);
       const exp = allData.expenses.find((e) => e.receiptFileId === fileId);
@@ -1388,7 +1500,7 @@ app.post('/api/mess/deposits', requireWorkspaceGoogleToken, requireMessSession, 
     }
 
     const ctx = await resolveSpreadsheetContext(req, spreadsheetId);
-    const isMaster = req.messUser!.username === 'MRINAL';
+    const isMaster = req.messUser!.role === 'MASTER_ADMIN';
     if (!isMaster) {
       assertPerm(ctx.permissions, 'add_own_deposits', req.messUser!.role, req.messUser!.username);
       if (username !== req.messUser!.username) {
@@ -1510,14 +1622,14 @@ app.post('/api/mess/deposits', requireWorkspaceGoogleToken, requireMessSession, 
         category: 'FINANCIAL',
         title: needsApproval ? 'Deposit Submitted (Pending Approval)' : 'Deposit Approved & Recorded',
         message: needsApproval
-          ? `Your ৳${amount.toFixed(2)} (${paymentMethod}) deposit on ${date} (${id}) is awaiting Master Admin approval.`
+          ? `Your ৳${amount.toFixed(2)} (${paymentMethod}) deposit on ${date} (${id}) is awaiting Administrator approval.`
           : `৳${amount.toFixed(2)} (${paymentMethod}) deposit recorded & approved for ${username} on ${date} (${id}).`,
         actor: req.messUser!.username,
       }),
-      ...(needsApproval && req.messUser!.username !== 'MRINAL'
+      ...(needsApproval && !isMaster
         ? [
             createNotification(req.googleToken!, spreadsheetId, {
-              targetUsername: 'MRINAL',
+              targetUsername: resolveMasterAdminTarget(members, req.messUser!.username),
               category: 'FINANCIAL',
               title: `Deposit Approval Needed (${username})`,
               message: `${username} submitted ৳${amount.toFixed(2)} (${paymentMethod}${transactionRef ? ` · ${transactionRef}` : ''}) on ${date} (${id}).`,
@@ -1557,7 +1669,7 @@ app.put('/api/mess/deposits/:id', requireWorkspaceGoogleToken, requireMessSessio
     }
 
     const ctx = await resolveSpreadsheetContext(req, spreadsheetId);
-    const isMaster = req.messUser!.username === 'MRINAL';
+    const isMaster = req.messUser!.role === 'MASTER_ADMIN';
     const [allData, members] = await Promise.all([
       readAllMessData(req.googleToken!, spreadsheetId, 'ALL'),
       readMembers(req.googleToken!, spreadsheetId),
@@ -1699,7 +1811,7 @@ app.post('/api/mess/deposits/:id/review', requireWorkspaceGoogleToken, requireMe
     await reviewDepositRecord(req.googleToken!, spreadsheetId, existing, {
       status,
       reviewer: req.messUser!.username,
-      note: note || (status === 'APPROVED' ? 'Verified by Master Admin' : 'Rejected by Master Admin'),
+      note: note || (status === 'APPROVED' ? 'Verified by Administrator' : 'Rejected by Administrator'),
     });
 
     await Promise.all([
@@ -1717,7 +1829,7 @@ app.post('/api/mess/deposits/:id/review', requireWorkspaceGoogleToken, requireMe
         targetUsername: existing.username,
         category: 'FINANCIAL',
         title: `Deposit ${status === 'APPROVED' ? 'Approved' : 'Rejected'} (${id})`,
-        message: `Master Admin marked your deposit of ৳${existing.amount.toFixed(2)} (${existing.date}) as ${status}.${note ? ` Note: ${note}` : ''}`,
+        message: `Administrator marked your deposit of ৳${existing.amount.toFixed(2)} (${existing.date}) as ${status}.${note ? ` Note: ${note}` : ''}`,
         actor: req.messUser!.username,
       }),
     ]);
@@ -1829,7 +1941,7 @@ app.post('/api/mess/expenses', requireWorkspaceGoogleToken, requireMessSession, 
     }
 
     const ctx = await resolveSpreadsheetContext(req, spreadsheetId);
-    const isMaster = req.messUser!.username === 'MRINAL';
+    const isMaster = req.messUser!.role === 'MASTER_ADMIN';
     assertPerm(ctx.permissions, 'add_expenses', req.messUser!.role, req.messUser!.username);
 
     idemKey = getIdempotencyKey(req, 'ADD_EXP', spreadsheetId);
@@ -1938,7 +2050,7 @@ app.post('/api/mess/expenses', requireWorkspaceGoogleToken, requireMessSession, 
         }),
       }),
       createNotification(req.googleToken!, spreadsheetId, {
-        targetUsername: needsApproval ? 'MRINAL' : 'ALL',
+        targetUsername: needsApproval ? resolveMasterAdminTarget(members, req.messUser!.username) : 'ALL',
         category: 'FINANCIAL',
         title: needsApproval ? `Expense Approval Needed (${paidByUsername})` : 'New Approved Expense',
         message: `${category}: ${description} — ৳${amount.toFixed(2)} paid by ${paidByUsername} (${date}) [${id}].`,
@@ -1978,7 +2090,7 @@ app.put('/api/mess/expenses/:id', requireWorkspaceGoogleToken, requireMessSessio
     }
 
     const ctx = await resolveSpreadsheetContext(req, spreadsheetId);
-    const isMaster = req.messUser!.username === 'MRINAL';
+    const isMaster = req.messUser!.role === 'MASTER_ADMIN';
     assertPerm(ctx.permissions, 'edit_expenses', req.messUser!.role, req.messUser!.username);
 
     const [allData, members] = await Promise.all([
@@ -2114,7 +2226,7 @@ app.post('/api/mess/expenses/:id/review', requireWorkspaceGoogleToken, requireMe
     await reviewExpenseRecord(req.googleToken!, spreadsheetId, existing, {
       status,
       reviewer: req.messUser!.username,
-      note: note || (status === 'APPROVED' ? 'Verified by Master Admin' : 'Rejected by Master Admin'),
+      note: note || (status === 'APPROVED' ? 'Verified by Administrator' : 'Rejected by Administrator'),
     });
 
     await Promise.all([
@@ -2266,7 +2378,7 @@ app.post('/api/mess/meals', requireWorkspaceGoogleToken, requireMessSession, asy
       }
       const existing = allData.meals.find((m) => m.date === date && m.username === username);
 
-      if (req.messUser!.username !== 'MRINAL') {
+      if (req.messUser!.role !== 'MASTER_ADMIN') {
         if (username === req.messUser!.username) {
           assertPerm(ctx.permissions, existing ? 'edit_own_meals' : 'add_own_meals', req.messUser!.role, req.messUser!.username);
         } else {
@@ -2360,7 +2472,7 @@ app.post('/api/mess/schedule', requireWorkspaceGoogleToken, requireMessSession, 
     }
 
     const ctx = await resolveSpreadsheetContext(req, spreadsheetId);
-    const isMaster = req.messUser!.role === 'MASTER_ADMIN' && req.messUser!.username === 'MRINAL';
+    const isMaster = req.messUser!.role === 'MASTER_ADMIN';
     const [allData, members] = await Promise.all([
       readAllMessData(req.googleToken!, spreadsheetId, 'ALL'),
       readMembers(req.googleToken!, spreadsheetId),
@@ -2378,7 +2490,7 @@ app.post('/api/mess/schedule', requireWorkspaceGoogleToken, requireMessSession, 
     }
     if (!isMaster && member.lifecycleState === 'SUSPENDED') {
       res.status(403).json({
-        error: 'Suspended accounts cannot modify meal schedules. Contact Master Admin (MRINAL).',
+        error: 'Suspended accounts cannot modify meal schedules. Contact the Administrator.',
       });
       return;
     }
@@ -2394,12 +2506,12 @@ app.post('/api/mess/schedule', requireWorkspaceGoogleToken, requireMessSession, 
       const { todayDate, dhakaTimeHHMM } = getDhakaClock();
       const s = ctx.inspection.settings;
       if (date < todayDate && !s.allowPastDateSchedule) {
-        res.status(403).json({ error: 'Past-date schedule changes require Master Admin approval.' });
+        res.status(403).json({ error: 'Past-date schedule changes require Administrator approval.' });
         return;
       }
       if (date > todayDate) {
         if (!s.allowFutureDateSchedule) {
-          res.status(403).json({ error: 'Future-date scheduling is disabled by Master Admin.' });
+          res.status(403).json({ error: 'Future-date scheduling is disabled by the Administrator.' });
           return;
         }
         const diffDays = Math.round(
@@ -2457,8 +2569,8 @@ app.post('/api/mess/schedule', requireWorkspaceGoogleToken, requireMessSession, 
             createNotification(req.googleToken!, spreadsheetId, {
               targetUsername: username,
               category: 'MEAL',
-              title: `Meal Schedule Updated by Admin (${date})`,
-              message: `Master Admin (${req.messUser!.username}) updated your ${date} meal schedule: Lunch ${lunchOn ? 'ON' : 'OFF'}, Dinner ${dinnerOn ? 'ON' : 'OFF'}.`,
+              title: `Meal Schedule Updated by Administrator (${date})`,
+              message: `Administrator (${req.messUser!.username}) updated your ${date} meal schedule: Lunch ${lunchOn ? 'ON' : 'OFF'}, Dinner ${dinnerOn ? 'ON' : 'OFF'}.`,
               actor: req.messUser!.username,
             }),
           ]
@@ -2471,7 +2583,7 @@ app.post('/api/mess/schedule', requireWorkspaceGoogleToken, requireMessSession, 
   }
 });
 
-// 14. Master Admin Control Center Endpoints
+// 14. Administrator Control Center Endpoints
 app.get('/api/admin/console', requireWorkspaceGoogleToken, requireMessSession, async (req: AuthenticatedRequest, res) => {
   try {
     const spreadsheetId = resolveTargetSpreadsheetId(req, req.query?.spreadsheetId);
@@ -2480,7 +2592,7 @@ app.get('/api/admin/console', requireWorkspaceGoogleToken, requireMessSession, a
       return;
     }
     const ctx = await resolveSpreadsheetContext(req, spreadsheetId);
-    const isMaster = req.messUser!.role === 'MASTER_ADMIN' && req.messUser!.username === 'MRINAL';
+    const isMaster = req.messUser!.role === 'MASTER_ADMIN';
     if (!isMaster && !ctx.permissions.manage_members && !ctx.permissions.access_admin_settings) {
       res.status(403).json({ error: 'Admin access required.' });
       return;
@@ -2548,6 +2660,12 @@ app.post('/api/admin/accounts/create', requireWorkspaceGoogleToken, requireMessS
 
     const existingLoginIds = new Set(existingUsers.map((u) => u.loginId).filter(Boolean));
     const now = new Date().toISOString();
+    const actor = req.messUser!.username;
+    const requestedJoinDate = /^\d{4}-\d{2}-\d{2}$/.test(String(req.body?.joinDate || ''))
+      ? String(req.body?.joinDate)
+      : now.slice(0, 10);
+    const requestedAccountStatus =
+      String(req.body?.accountStatus || 'ACTIVE').toUpperCase() === 'INACTIVE' ? 'INACTIVE' : 'ACTIVE';
 
     let targetUsername = '';
     let targetMemberId = '';
@@ -2561,6 +2679,12 @@ app.post('/api/admin/accounts/create', requireWorkspaceGoogleToken, requireMessS
         return;
       }
       const existingUser = existingUsers.find((u) => u.username === targetUsername);
+      if (mem.role === 'MASTER_ADMIN' || existingUser?.role === 'MASTER_ADMIN') {
+        res.status(403).json({
+          error: 'Only one permanent Administrator account exists. Manage it via Change Password.',
+        });
+        return;
+      }
       if (existingUser && existingUser.passwordHash.startsWith('scrypt:')) {
         res.status(409).json({
           error: `Login credentials already exist for ${targetUsername} (${existingUser.loginId || targetUsername}). Use Reset Password instead.`,
@@ -2598,13 +2722,13 @@ app.post('/api/admin/accounts/create', requireWorkspaceGoogleToken, requireMessS
         email,
         roomOrUnit,
         role: 'MEMBER',
-        status: 'ACTIVE',
-        joinedAt: now.slice(0, 10),
-        createdBy: 'MRINAL',
+        status: requestedAccountStatus,
+        joinedAt: requestedJoinDate,
+        createdBy: actor,
         createdAt: now,
-        updatedBy: 'MRINAL',
+        updatedBy: actor,
         updatedAt: now,
-        lifecycleState: 'ACTIVE',
+        lifecycleState: requestedAccountStatus === 'INACTIVE' ? 'SUSPENDED' : 'ACTIVE',
         exitDate: '',
         finalBalance: null,
         settlementStatus: '',
@@ -2619,7 +2743,7 @@ app.post('/api/admin/accounts/create', requireWorkspaceGoogleToken, requireMessS
         const dir = String(ob.direction || 'RECEIVABLE').toUpperCase() === 'PAYABLE' ? 'PAYABLE' : 'RECEIVABLE';
         const obDate = /^\d{4}-\d{2}-\d{2}$/.test(String(ob.openingDate || ''))
           ? String(ob.openingDate)
-          : now.slice(0, 10);
+          : requestedJoinDate;
         const signed = dir === 'PAYABLE' ? -Math.abs(obAmount) : Math.abs(obAmount);
         const obReason =
           String(ob.description || '').trim().slice(0, 200) ||
@@ -2632,10 +2756,10 @@ app.post('/api/admin/accounts/create', requireWorkspaceGoogleToken, requireMessS
           amount: signed,
           reason: `${obDate}: ${obReason}`,
           sourceClosingId: '',
-          actor: 'MRINAL',
+          actor,
         });
         await appendActivityLog(req.googleToken!, spreadsheetId, {
-          actor: 'MRINAL',
+          actor,
           module: 'ADJUSTMENTS',
           action: 'CONFIGURE_OPENING_BALANCE',
           recordId: adjId,
@@ -2686,8 +2810,8 @@ app.post('/api/admin/accounts/create', requireWorkspaceGoogleToken, requireMessS
         memberId: existingUserRow?.memberId || targetMemberId,
         loginId: assignedLoginId,
         username: targetUsername,
-        role: targetUsername === 'MRINAL' ? 'MASTER_ADMIN' : 'MEMBER',
-        status: 'ACTIVE',
+        role: 'MEMBER',
+        status: requestedAccountStatus,
         passwordHash,
         mustChangePassword: true,
         failedAttempts: 0,
@@ -2695,9 +2819,9 @@ app.post('/api/admin/accounts/create', requireWorkspaceGoogleToken, requireMessS
         lastLoginAt: existingUserRow?.lastLoginAt || '',
         resetTokenHash: '',
         resetExpiresAt: '',
-        createdBy: existingUserRow?.createdBy || 'MRINAL',
+        createdBy: existingUserRow?.createdBy || actor,
         createdAt: existingUserRow?.createdAt || now,
-        updatedBy: 'MRINAL',
+        updatedBy: actor,
         updatedAt: now,
       },
       existingUserRow?.rowNumber
@@ -2705,19 +2829,19 @@ app.post('/api/admin/accounts/create', requireWorkspaceGoogleToken, requireMessS
 
     await Promise.all([
       appendActivityLog(req.googleToken!, spreadsheetId, {
-        actor: 'MRINAL',
+        actor,
         module: 'ACCOUNTS',
         action: 'CREATE_MEMBER_ACCOUNT',
         recordId: assignedLoginId,
-        details: `Master Admin created login account ${assignedLoginId} for ${targetUsername} (${targetMemberId}) with MUST_CHANGE_PASSWORD=TRUE.`,
+        details: `Administrator created login account ${assignedLoginId} for ${targetUsername} (${targetMemberId}) with Status=${requestedAccountStatus}, MUST_CHANGE_PASSWORD=TRUE.`,
         outcome: 'SUCCESS',
       }),
       createNotification(req.googleToken!, spreadsheetId, {
         targetUsername,
         category: 'SECURITY',
         title: 'Account Credentials Provisioned',
-        message: `Master Admin (MRINAL) issued Login ID ${assignedLoginId}. You will be required to set a new personal password on first login.`,
-        actor: 'MRINAL',
+        message: `Administrator issued Login ID ${assignedLoginId}. You will be required to set a new personal password on first login.`,
+        actor,
       }),
     ]);
 
@@ -2752,13 +2876,6 @@ app.post('/api/admin/accounts/reset-password', requireWorkspaceGoogleToken, requ
     await resolveSpreadsheetContext(req, spreadsheetId);
     assertMasterAdminOnly(req);
 
-    if (targetUsername === 'MRINAL') {
-      res.status(400).json({
-        error: 'Use Change Own Password in your account menu to update the Master Admin password.',
-      });
-      return;
-    }
-
     const [users, members] = await Promise.all([
       readUsers(req.googleToken!, spreadsheetId),
       readMembers(req.googleToken!, spreadsheetId),
@@ -2767,6 +2884,12 @@ app.post('/api/admin/accounts/reset-password', requireWorkspaceGoogleToken, requ
     const member = members.find((m) => m.username === targetUsername);
     if (!member && !user) {
       res.status(404).json({ error: 'Member account not found.' });
+      return;
+    }
+    if (user?.role === 'MASTER_ADMIN' || member?.role === 'MASTER_ADMIN') {
+      res.status(400).json({
+        error: 'Use Change Own Password in your account menu to update the Administrator password.',
+      });
       return;
     }
 
@@ -2787,6 +2910,7 @@ app.post('/api/admin/accounts/reset-password', requireWorkspaceGoogleToken, requ
       user?.loginId || generateUniqueLoginId(targetUsername, existingLoginIds);
     const passwordHash = await hashPassword(temporaryPassword);
     const now = new Date().toISOString();
+    const actor = req.messUser!.username;
     const nextStatus = user?.status === 'INACTIVE' || member?.status === 'INACTIVE' ? 'INACTIVE' : 'ACTIVE';
 
     await upsertUserRecord(
@@ -2806,9 +2930,9 @@ app.post('/api/admin/accounts/reset-password', requireWorkspaceGoogleToken, requ
         lastLoginAt: user?.lastLoginAt || '',
         resetTokenHash: '',
         resetExpiresAt: '',
-        createdBy: user?.createdBy || 'MRINAL',
+        createdBy: user?.createdBy || actor,
         createdAt: user?.createdAt || now,
-        updatedBy: 'MRINAL',
+        updatedBy: actor,
         updatedAt: now,
       },
       user?.rowNumber
@@ -2818,18 +2942,18 @@ app.post('/api/admin/accounts/reset-password', requireWorkspaceGoogleToken, requ
 
     await Promise.all([
       appendActivityLog(req.googleToken!, spreadsheetId, {
-        actor: 'MRINAL',
+        actor,
         module: 'ACCOUNTS',
         action: 'ADMIN_RESET_PASSWORD',
         recordId: resolvedLoginId,
-        details: `Master Admin issued a temporary password reset for ${resolvedLoginId} (${targetUsername}).`,
+        details: `Administrator issued a temporary password reset for ${resolvedLoginId} (${targetUsername}).`,
         outcome: 'SUCCESS',
       }),
       appendLoginHistory(req.googleToken!, spreadsheetId, {
         username: `${resolvedLoginId} (${targetUsername})`,
         role: 'MEMBER',
         outcome: 'RESET',
-        reason: 'Temporary password issued by Master Admin (MRINAL)',
+        reason: 'Temporary password issued by Administrator',
       }),
     ]);
 
@@ -2999,12 +3123,6 @@ app.put('/api/admin/members/:username', requireWorkspaceGoogleToken, requireMess
     await resolveSpreadsheetContext(req, spreadsheetId);
     assertMasterAdminOnly(req);
 
-    if (targetUsername === 'MRINAL' && requestedRole !== 'MASTER_ADMIN') {
-      res.status(403).json({ error: 'MRINAL Master Admin authority cannot be removed.' });
-      return;
-    }
-    const finalRole: UserRole = targetUsername === 'MRINAL' ? 'MASTER_ADMIN' : 'MEMBER';
-
     const [members, users] = await Promise.all([
       readMembers(req.googleToken!, spreadsheetId),
       readUsers(req.googleToken!, spreadsheetId),
@@ -3014,6 +3132,12 @@ app.put('/api/admin/members/:username', requireWorkspaceGoogleToken, requireMess
       res.status(404).json({ error: 'Member not found.' });
       return;
     }
+    const existingAdmin = member.role === 'MASTER_ADMIN';
+    if (existingAdmin && requestedRole !== 'MASTER_ADMIN') {
+      res.status(403).json({ error: 'Permanent Administrator authority cannot be removed.' });
+      return;
+    }
+    const finalRole: UserRole = existingAdmin ? 'MASTER_ADMIN' : 'MEMBER';
 
     if (requestedLoginId) {
       const collision = users.find(
@@ -3113,10 +3237,6 @@ app.post('/api/admin/toggle-status', requireWorkspaceGoogleToken, requireMessSes
       res.status(400).json({ error: 'Valid spreadsheetId and username are required.' });
       return;
     }
-    if (username === 'MRINAL') {
-      res.status(403).json({ error: 'MRINAL Master Admin cannot be deactivated.' });
-      return;
-    }
 
     await resolveSpreadsheetContext(req, spreadsheetId);
     assertMasterAdminOnly(req);
@@ -3128,6 +3248,10 @@ app.post('/api/admin/toggle-status', requireWorkspaceGoogleToken, requireMessSes
     const now = new Date().toISOString();
     const user = users.find((u) => u.username === username);
     const member = members.find((m) => m.username === username);
+    if (user?.role === 'MASTER_ADMIN' || member?.role === 'MASTER_ADMIN') {
+      res.status(403).json({ error: 'Permanent Administrator cannot be deactivated.' });
+      return;
+    }
     const nextUserStatus = active
       ? user?.passwordHash.startsWith('scrypt:')
         ? 'ACTIVE'
@@ -3263,7 +3387,7 @@ app.post('/api/admin/issue-reset', requireWorkspaceGoogleToken, requireMessSessi
         memberId: user?.memberId || member?.memberId || '',
         loginId: user?.loginId || '',
         username,
-        role: username === 'MRINAL' ? 'MASTER_ADMIN' : user?.role || 'MEMBER',
+        role: user?.role || member?.role || 'MEMBER',
         status: user?.status || 'UNCLAIMED',
         passwordHash: user?.passwordHash || '',
         mustChangePassword: true,
@@ -3308,7 +3432,7 @@ app.put('/api/admin/settings', requireWorkspaceGoogleToken, requireMessSession, 
 
     const cur = ctx.inspection.settings;
     const next: MessSettings = {
-      brandName: String(raw.brandName || cur.brandName).trim().slice(0, 80) || 'MRINAL MESS',
+      brandName: String(raw.brandName || cur.brandName).trim().slice(0, 80) || 'THE MESS',
       currency: 'BDT',
       activeMonth: /^\d{4}-\d{2}$/.test(String(raw.activeMonth || ''))
         ? String(raw.activeMonth)
@@ -3387,7 +3511,7 @@ app.put('/api/admin/settings', requireWorkspaceGoogleToken, requireMessSession, 
         raw.maintenanceMode !== undefined ? Boolean(raw.maintenanceMode) : cur.maintenanceMode,
       maintenanceMessage:
         String(raw.maintenanceMessage || cur.maintenanceMessage || '').trim().slice(0, 240) ||
-        'System is undergoing scheduled maintenance by Master Admin. Please try again shortly.',
+        'System is undergoing scheduled maintenance by the Administrator. Please try again shortly.',
     };
 
     await saveSettings(req.googleToken!, spreadsheetId, next, req.messUser!.username);
@@ -3420,7 +3544,7 @@ app.get('/api/mess/receipt/:kind/:id', requireWorkspaceGoogleToken, requireMessS
     }
 
     const ctx = await resolveSpreadsheetContext(req, spreadsheetId);
-    const isMaster = req.messUser!.role === 'MASTER_ADMIN' && req.messUser!.username === 'MRINAL';
+    const isMaster = req.messUser!.role === 'MASTER_ADMIN';
     const data = await readAllMessData(req.googleToken!, spreadsheetId, 'ALL', req.messUser!.username);
 
     if (kindRaw === 'DEPOSIT') {
@@ -3437,7 +3561,7 @@ app.get('/api/mess/receipt/:kind/:id', requireWorkspaceGoogleToken, requireMessS
       const member = data.members.find((m) => m.username === dep.username);
       const pdf = await generateReceiptPdfBuffer('DEPOSIT', dep, member?.fullName || dep.username);
       res.setHeader('Content-Type', 'application/pdf');
-      res.setHeader('Content-Disposition', `attachment; filename="MRINAL_MESS_RECEIPT_${dep.id}.pdf"`);
+      res.setHeader('Content-Disposition', `attachment; filename="THE_MESS_RECEIPT_${dep.id}.pdf"`);
       res.send(pdf);
       return;
     }
@@ -3451,7 +3575,7 @@ app.get('/api/mess/receipt/:kind/:id', requireWorkspaceGoogleToken, requireMessS
     const member = data.members.find((m) => m.username === exp.paidByUsername);
     const pdf = await generateReceiptPdfBuffer('EXPENSE', exp, member?.fullName || exp.paidByUsername);
     res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `attachment; filename="MRINAL_MESS_VOUCHER_${exp.id}.pdf"`);
+    res.setHeader('Content-Disposition', `attachment; filename="THE_MESS_VOUCHER_${exp.id}.pdf"`);
     res.send(pdf);
   } catch (err) {
     handleError(res, err);
@@ -3481,8 +3605,8 @@ app.post('/api/mess/adjustments', requireWorkspaceGoogleToken, requireMessSessio
       res.status(400).json({ error: 'Valid month, member, type, non-zero signed amount, and reason are required.' });
       return;
     }
-    if (req.messUser!.username !== 'MRINAL') {
-      res.status(403).json({ error: 'Only Master Admin (MRINAL) can record financial adjustments.' });
+    if (req.messUser!.role !== 'MASTER_ADMIN') {
+      res.status(403).json({ error: 'Only the Administrator can record financial adjustments.' });
       return;
     }
 
@@ -3554,7 +3678,7 @@ app.post('/api/mess/adjustments', requireWorkspaceGoogleToken, requireMessSessio
         targetUsername: username,
         category: 'FINANCIAL',
         title: monthClosed ? `Audited Closed-Month Correction (${month})` : `Balance Adjustment (${month})`,
-        message: `${type}: ৳${signedAmount.toFixed(2)} recorded for ${username} by Master Admin (${reason}).`,
+        message: `${type}: ৳${signedAmount.toFixed(2)} recorded for ${username} by Administrator (${reason}).`,
         actor: req.messUser!.username,
       }),
     ]);
@@ -3579,15 +3703,15 @@ async function handleVoidAdjustment(req: AuthenticatedRequest, res: Response, re
     res.status(400).json({ error: 'Spreadsheet ID and adjustment ID are required.' });
     return;
   }
-  if (req.messUser!.username !== 'MRINAL') {
-    res.status(403).json({ error: 'Only Master Admin (MRINAL) can void adjustments.' });
+  if (req.messUser!.role !== 'MASTER_ADMIN') {
+    res.status(403).json({ error: 'Only the Administrator can void adjustments.' });
     return;
   }
   if (requireExplicitReason && rawReason.length < 4) {
     res.status(400).json({ error: 'Please provide a void reason (min 4 characters).' });
     return;
   }
-  const reason = rawReason || 'Voided by Master Admin';
+  const reason = rawReason || 'Voided by Administrator';
 
   await resolveSpreadsheetContext(req, spreadsheetId);
   const allData = await readAllMessData(req.googleToken!, spreadsheetId, 'ALL');
@@ -3677,7 +3801,7 @@ app.post('/api/mess/notifications/read-all', requireWorkspaceGoogleToken, requir
   }
 });
 
-// 18. MEAL 2027 Monthly Closing, Validation, Individual PDFs & Private Email Dispatch (Master Admin)
+// 18. MEAL 2027 Monthly Closing, Validation, Individual PDFs & Private Email Dispatch (Administrator)
 app.get('/api/admin/closing/validate', requireWorkspaceGoogleToken, requireMessSession, async (req: AuthenticatedRequest, res) => {
   try {
     const spreadsheetId = resolveTargetSpreadsheetId(req, req.query?.spreadsheetId);
@@ -3686,8 +3810,8 @@ app.get('/api/admin/closing/validate', requireWorkspaceGoogleToken, requireMessS
       res.status(400).json({ error: 'Valid spreadsheetId and YYYY-MM month are required.' });
       return;
     }
-    if (req.messUser!.username !== 'MRINAL') {
-      res.status(403).json({ error: 'Only Master Admin (MRINAL) can access Monthly Closing Console.' });
+    if (req.messUser!.role !== 'MASTER_ADMIN') {
+      res.status(403).json({ error: 'Only the Administrator can access Monthly Closing Console.' });
       return;
     }
     await resolveSpreadsheetContext(req, spreadsheetId);
@@ -3707,8 +3831,8 @@ app.get('/api/admin/closing/pdf', requireWorkspaceGoogleToken, requireMessSessio
       res.status(400).json({ error: 'Valid spreadsheetId, month, and username are required.' });
       return;
     }
-    // Strict privacy: members can only download their OWN statement PDF; MRINAL can download any member's individual PDF.
-    if (req.messUser!.username !== 'MRINAL' && req.messUser!.username !== targetUsername) {
+    // Strict privacy: members can only download their OWN statement PDF; Administrator can download any member's individual PDF.
+    if (req.messUser!.role !== 'MASTER_ADMIN' && req.messUser!.username !== targetUsername) {
       res.status(403).json({ error: 'Access denied: you may only download your own personal monthly statement.' });
       return;
     }
@@ -3750,8 +3874,8 @@ app.post('/api/admin/closing/generate-pdfs', requireWorkspaceGoogleToken, requir
       res.status(400).json({ error: 'Valid spreadsheetId and YYYY-MM month are required.' });
       return;
     }
-    if (req.messUser!.username !== 'MRINAL') {
-      res.status(403).json({ error: 'Only Master Admin (MRINAL) can archive monthly statement PDFs to Google Drive.' });
+    if (req.messUser!.role !== 'MASTER_ADMIN') {
+      res.status(403).json({ error: 'Only the Administrator can archive monthly statement PDFs to Google Drive.' });
       return;
     }
     await resolveSpreadsheetContext(req, spreadsheetId);
@@ -3761,7 +3885,7 @@ app.post('/api/admin/closing/generate-pdfs', requireWorkspaceGoogleToken, requir
       module: 'MONTHLY_CLOSINGS',
       action: 'ARCHIVE_STATEMENT_PDFS',
       recordId: month,
-      details: `Generated and archived ${archived.length} individual PDF statements to Google Drive (MEAL 2027/Monthly Statements).`,
+      details: `Generated and archived ${archived.length} individual PDF statements to Google Drive (THE MESS - MEAL 2027/Monthly Statements).`,
       outcome: 'SUCCESS',
       oldValue: '',
       newValue: JSON.stringify(archived),
@@ -3780,8 +3904,8 @@ app.post('/api/admin/closing/close', requireWorkspaceGoogleToken, requireMessSes
       res.status(400).json({ error: 'Valid spreadsheetId and YYYY-MM month are required.' });
       return;
     }
-    if (req.messUser!.username !== 'MRINAL') {
-      res.status(403).json({ error: 'Only Master Admin (MRINAL) can close and lock a monthly period.' });
+    if (req.messUser!.role !== 'MASTER_ADMIN') {
+      res.status(403).json({ error: 'Only the Administrator can close and lock a monthly period.' });
       return;
     }
     await resolveSpreadsheetContext(req, spreadsheetId);
@@ -3811,8 +3935,8 @@ app.post('/api/admin/closing/reopen', requireWorkspaceGoogleToken, requireMessSe
       res.status(400).json({ error: 'Valid spreadsheetId, month, and reopen reason (min 4 chars) are required.' });
       return;
     }
-    if (req.messUser!.username !== 'MRINAL') {
-      res.status(403).json({ error: 'Only Master Admin (MRINAL) can reopen a closed month.' });
+    if (req.messUser!.role !== 'MASTER_ADMIN') {
+      res.status(403).json({ error: 'Only the Administrator can reopen a closed month.' });
       return;
     }
     await resolveSpreadsheetContext(req, spreadsheetId);
@@ -3842,8 +3966,8 @@ app.post('/api/admin/closing/send-emails', requireWorkspaceGoogleToken, requireM
       res.status(400).json({ error: 'Valid spreadsheetId and YYYY-MM month are required.' });
       return;
     }
-    if (req.messUser!.username !== 'MRINAL') {
-      res.status(403).json({ error: 'Only Master Admin (MRINAL) can dispatch monthly financial statement emails.' });
+    if (req.messUser!.role !== 'MASTER_ADMIN') {
+      res.status(403).json({ error: 'Only the Administrator can dispatch monthly financial statement emails.' });
       return;
     }
     await resolveSpreadsheetContext(req, spreadsheetId);
@@ -3872,8 +3996,8 @@ app.get('/api/admin/backup', requireWorkspaceGoogleToken, requireMessSession, as
       res.status(400).json({ error: 'Spreadsheet ID is required.' });
       return;
     }
-    if (req.messUser!.username !== 'MRINAL') {
-      res.status(403).json({ error: 'Only Master Admin (MRINAL) can export full database backups.' });
+    if (req.messUser!.role !== 'MASTER_ADMIN') {
+      res.status(403).json({ error: 'Only the Administrator can export full database backups.' });
       return;
     }
     const ctx = await resolveSpreadsheetContext(req, spreadsheetId);
@@ -3904,8 +4028,8 @@ app.post('/api/admin/backup/drive', requireWorkspaceGoogleToken, requireMessSess
       res.status(400).json({ error: 'Spreadsheet ID is required.' });
       return;
     }
-    if (req.messUser!.username !== 'MRINAL') {
-      res.status(403).json({ error: 'Only Master Admin (MRINAL) can run Google Drive backups.' });
+    if (req.messUser!.role !== 'MASTER_ADMIN') {
+      res.status(403).json({ error: 'Only the Administrator can run Google Drive backups.' });
       return;
     }
     const ctx = await resolveSpreadsheetContext(req, spreadsheetId);
@@ -3929,8 +4053,8 @@ app.get('/api/admin/backups/drive', requireWorkspaceGoogleToken, requireMessSess
       res.status(400).json({ error: 'Spreadsheet ID is required.' });
       return;
     }
-    if (req.messUser!.username !== 'MRINAL') {
-      res.status(403).json({ error: 'Only Master Admin (MRINAL) can view Google Drive backups.' });
+    if (req.messUser!.role !== 'MASTER_ADMIN') {
+      res.status(403).json({ error: 'Only the Administrator can view Google Drive backups.' });
       return;
     }
     await resolveSpreadsheetContext(req, spreadsheetId);
@@ -3949,8 +4073,8 @@ app.post('/api/admin/restore/drive', requireWorkspaceGoogleToken, requireMessSes
       res.status(400).json({ error: 'Spreadsheet ID and Drive backup fileId are required.' });
       return;
     }
-    if (req.messUser!.username !== 'MRINAL') {
-      res.status(403).json({ error: 'Only Master Admin (MRINAL) can restore from Google Drive backups.' });
+    if (req.messUser!.role !== 'MASTER_ADMIN') {
+      res.status(403).json({ error: 'Only the Administrator can restore from Google Drive backups.' });
       return;
     }
     await resolveSpreadsheetContext(req, spreadsheetId);
@@ -3971,7 +4095,7 @@ app.post('/api/admin/restore/drive', requireWorkspaceGoogleToken, requireMessSes
         targetUsername: 'ALL',
         category: 'SYSTEM',
         title: 'Database Restored from Drive Backup',
-        message: `Master Admin (${req.messUser!.username}) restored database from Google Drive snapshot.`,
+        message: `Administrator (${req.messUser!.username}) restored database from Google Drive snapshot.`,
         actor: req.messUser!.username,
       }),
     ]);
@@ -3983,8 +4107,8 @@ app.post('/api/admin/restore/drive', requireWorkspaceGoogleToken, requireMessSes
 
 app.post('/api/admin/restore/validate', requireWorkspaceGoogleToken, requireMessSession, async (req: AuthenticatedRequest, res) => {
   try {
-    if (req.messUser!.username !== 'MRINAL') {
-      res.status(403).json({ error: 'Only Master Admin (MRINAL) can validate database backups.' });
+    if (req.messUser!.role !== 'MASTER_ADMIN') {
+      res.status(403).json({ error: 'Only the Administrator can validate database backups.' });
       return;
     }
     const result = validateBackupPayload(req.body?.backup);
@@ -4002,8 +4126,8 @@ app.post('/api/admin/restore', requireWorkspaceGoogleToken, requireMessSession, 
       res.status(400).json({ error: 'Spreadsheet ID and validated backup JSON are required.' });
       return;
     }
-    if (req.messUser!.username !== 'MRINAL') {
-      res.status(403).json({ error: 'Only Master Admin (MRINAL) can restore database backups.' });
+    if (req.messUser!.role !== 'MASTER_ADMIN') {
+      res.status(403).json({ error: 'Only the Administrator can restore database backups.' });
       return;
     }
     await resolveSpreadsheetContext(req, spreadsheetId);
@@ -4022,7 +4146,7 @@ app.post('/api/admin/restore', requireWorkspaceGoogleToken, requireMessSession, 
       targetUsername: 'ALL',
       category: 'SYSTEM',
       title: 'Database Restored from Backup',
-      message: `Master Admin (${req.messUser!.username}) completed a validated database restore.`,
+      message: `Administrator (${req.messUser!.username}) completed a validated database restore.`,
       actor: req.messUser!.username,
     });
     res.json({ ok: true, summary });
@@ -4031,7 +4155,7 @@ app.post('/api/admin/restore', requireWorkspaceGoogleToken, requireMessSession, 
   }
 });
 
-// 20. Master Admin System Health, Quotas & Capacity Telemetry
+// 20. Administrator System Health, Quotas & Capacity Telemetry
 app.get('/api/admin/system-health', requireWorkspaceGoogleToken, requireMessSession, async (req: AuthenticatedRequest, res) => {
   try {
     const spreadsheetId = resolveTargetSpreadsheetId(req, req.query?.spreadsheetId);
@@ -4039,8 +4163,8 @@ app.get('/api/admin/system-health', requireWorkspaceGoogleToken, requireMessSess
       res.status(400).json({ error: 'Spreadsheet ID is required.' });
       return;
     }
-    if (req.messUser!.username !== 'MRINAL') {
-      res.status(403).json({ error: 'Only Master Admin (MRINAL) can view system health & quotas.' });
+    if (req.messUser!.role !== 'MASTER_ADMIN') {
+      res.status(403).json({ error: 'Only the Administrator can view system health & quotas.' });
       return;
     }
 
@@ -4114,8 +4238,8 @@ app.post('/api/admin/system-health/resolve', requireWorkspaceGoogleToken, requir
       res.status(400).json({ error: 'Spreadsheet ID and eventId are required.' });
       return;
     }
-    if (req.messUser!.username !== 'MRINAL') {
-      res.status(403).json({ error: 'Only Master Admin (MRINAL) can resolve system health events.' });
+    if (req.messUser!.role !== 'MASTER_ADMIN') {
+      res.status(403).json({ error: 'Only the Administrator can resolve system health events.' });
       return;
     }
     await resolveSpreadsheetContext(req, spreadsheetId);
@@ -4234,7 +4358,7 @@ app.post(
           targetUsername,
           category: 'FINANCIAL',
           title: `Opening Balance Configured (${openingDate})`,
-          message: `Master Admin configured your initial opening ${directionRaw.toLowerCase()} balance of ৳${Math.abs(signedAmount).toFixed(2)} (${description}).`,
+          message: `Administrator configured your initial opening ${directionRaw.toLowerCase()} balance of ৳${Math.abs(signedAmount).toFixed(2)} (${description}).`,
           actor: req.messUser!.username,
         }),
       ]);
@@ -4262,10 +4386,6 @@ app.post(
         res.status(400).json({ error: 'Valid spreadsheetId, username, and action (SUSPEND or REACTIVATE) are required.' });
         return;
       }
-      if (targetUsername === 'MRINAL') {
-        res.status(403).json({ error: 'MRINAL Master Admin account cannot be suspended.' });
-        return;
-      }
 
       await resolveSpreadsheetContext(req, spreadsheetId);
       assertMasterAdminOnly(req);
@@ -4278,6 +4398,10 @@ app.post(
       const user = users.find((u) => u.username === targetUsername);
       if (!member) {
         res.status(404).json({ error: `Member ${targetUsername} not found.` });
+        return;
+      }
+      if (member.role === 'MASTER_ADMIN' || user?.role === 'MASTER_ADMIN') {
+        res.status(403).json({ error: 'Permanent Administrator account cannot be suspended.' });
         return;
       }
       if (member.lifecycleState === 'EXITED') {
@@ -4343,8 +4467,8 @@ app.post(
           title: action === 'SUSPEND' ? 'Membership Temporarily Suspended' : 'Membership Reactivated',
           message:
             action === 'SUSPEND'
-              ? `Master Admin temporarily suspended your account.${reason ? ` Note: ${reason}` : ''}`
-              : 'Master Admin reactivated your membership and sign-in access.',
+              ? `Administrator temporarily suspended your account.${reason ? ` Note: ${reason}` : ''}`
+              : 'Administrator reactivated your membership and sign-in access.',
           actor: req.messUser!.username,
         }),
       ]);
@@ -4371,10 +4495,6 @@ app.post(
         res.status(400).json({ error: 'Valid spreadsheetId, username, and exitDate (YYYY-MM-DD) are required.' });
         return;
       }
-      if (targetUsername === 'MRINAL') {
-        res.status(403).json({ error: 'MRINAL Master Admin cannot exit the workspace.' });
-        return;
-      }
 
       await resolveSpreadsheetContext(req, spreadsheetId);
       assertMasterAdminOnly(req);
@@ -4382,12 +4502,16 @@ app.post(
       const [members, users, allData] = await Promise.all([
         readMembers(req.googleToken!, spreadsheetId),
         readUsers(req.googleToken!, spreadsheetId),
-        readAllMessData(req.googleToken!, spreadsheetId, 'ALL', 'MRINAL'),
+        readAllMessData(req.googleToken!, spreadsheetId, 'ALL', req.messUser!.username),
       ]);
       const member = members.find((m) => m.username === targetUsername);
       const user = users.find((u) => u.username === targetUsername);
       if (!member) {
         res.status(404).json({ error: `Member ${targetUsername} not found.` });
+        return;
+      }
+      if (member.role === 'MASTER_ADMIN' || user?.role === 'MASTER_ADMIN') {
+        res.status(403).json({ error: 'Permanent Administrator cannot exit the workspace.' });
         return;
       }
       if (member.lifecycleState === 'EXITED') {
@@ -4492,7 +4616,7 @@ app.get(
       await resolveSpreadsheetContext(req, spreadsheetId);
       assertMasterAdminOnly(req);
 
-      const allData = await readAllMessData(req.googleToken!, spreadsheetId, 'ALL', 'MRINAL');
+      const allData = await readAllMessData(req.googleToken!, spreadsheetId, 'ALL', req.messUser!.username);
       const totalDepositsUpToDate = allData.deposits
         .filter((d) => d.approvalStatus === 'APPROVED' && d.date <= date)
         .reduce((s, d) => s + d.amount, 0);
@@ -4533,7 +4657,7 @@ app.post(
       await resolveSpreadsheetContext(req, spreadsheetId);
       assertMasterAdminOnly(req);
 
-      const allData = await readAllMessData(req.googleToken!, spreadsheetId, 'ALL', 'MRINAL');
+      const allData = await readAllMessData(req.googleToken!, spreadsheetId, 'ALL', req.messUser!.username);
       const totalDeposits = allData.deposits
         .filter((d) => d.approvalStatus === 'APPROVED' && d.date <= date)
         .reduce((s, d) => s + d.amount, 0);
@@ -4596,7 +4720,7 @@ app.get(
       await resolveSpreadsheetContext(req, spreadsheetId);
       assertMasterAdminOnly(req);
 
-      const allData = await readAllMessData(req.googleToken!, spreadsheetId, 'ALL', 'MRINAL');
+      const allData = await readAllMessData(req.googleToken!, spreadsheetId, 'ALL', req.messUser!.username);
       const existingClosing = allData.dailyClosings.find((d) => d.date === date) || null;
       const dayDeposits = allData.deposits.filter((d) => d.date === date && d.approvalStatus === 'APPROVED');
       const dayExpenses = allData.expenses.filter((e) => e.date === date && e.approvalStatus === 'APPROVED');
@@ -4657,7 +4781,7 @@ app.post(
       await resolveSpreadsheetContext(req, spreadsheetId);
       assertMasterAdminOnly(req);
 
-      const allData = await readAllMessData(req.googleToken!, spreadsheetId, 'ALL', 'MRINAL');
+      const allData = await readAllMessData(req.googleToken!, spreadsheetId, 'ALL', req.messUser!.username);
       const already = allData.dailyClosings.find((d) => d.date === date);
       if (already) {
         res.status(409).json({
@@ -4731,7 +4855,7 @@ app.get(
       assertMasterAdminOnly(req);
 
       const [allData, versions] = await Promise.all([
-        readAllMessData(req.googleToken!, spreadsheetId, 'ALL', 'MRINAL'),
+        readAllMessData(req.googleToken!, spreadsheetId, 'ALL', req.messUser!.username),
         readRecordHistory(req.googleToken!, spreadsheetId, recordId),
       ]);
 
@@ -4872,7 +4996,7 @@ app.post(
           targetUsername: username,
           category: 'FINANCIAL',
           title: `Audited Recovery Entry (${originalRecordId})`,
-          message: `Master Admin created corrective entry ${createdRecordId} (৳${amount.toFixed(2)}) referencing ${originalRecordId}: ${reason}`,
+          message: `Administrator created corrective entry ${createdRecordId} (৳${amount.toFixed(2)}) referencing ${originalRecordId}: ${reason}`,
           actor: req.messUser!.username,
         }),
       ]);
@@ -4937,7 +5061,7 @@ app.post(
 
       const targetRecordType = targetRecordTypeRaw as DisputeTargetType;
       const ctx = await resolveSpreadsheetContext(req, spreadsheetId);
-      const isMaster = req.messUser!.role === 'MASTER_ADMIN' && req.messUser!.username === 'MRINAL';
+      const isMaster = req.messUser!.role === 'MASTER_ADMIN';
       const allData = await readAllMessData(req.googleToken!, spreadsheetId, 'ALL', req.messUser!.username);
 
       let recordMonth = '';
@@ -4995,6 +5119,7 @@ app.post(
         attachmentUrl: attachment.url,
       });
 
+      const members = await readMembers(req.googleToken!, spreadsheetId);
       await Promise.all([
         appendActivityLog(req.googleToken!, spreadsheetId, {
           actor: req.messUser!.username,
@@ -5007,7 +5132,7 @@ app.post(
           newValue: JSON.stringify(dispute),
         }),
         createNotification(req.googleToken!, spreadsheetId, {
-          targetUsername: 'MRINAL',
+          targetUsername: resolveMasterAdminTarget(members, req.messUser!.username),
           category: 'FINANCIAL',
           title: `New Financial Dispute (${req.messUser!.username})`,
           message: `${req.messUser!.username} disputed ${targetRecordType} ${targetRecordId} (${dispute.disputeId}): ${description}`,
@@ -5050,7 +5175,7 @@ app.post(
       assertMasterAdminOnly(req);
 
       const [allData, members] = await Promise.all([
-        readAllMessData(req.googleToken!, spreadsheetId, 'ALL', 'MRINAL'),
+        readAllMessData(req.googleToken!, spreadsheetId, 'ALL', req.messUser!.username),
         readMembers(req.googleToken!, spreadsheetId),
       ]);
       const existing = allData.disputes.find((d) => d.disputeId === disputeId);
@@ -5108,7 +5233,7 @@ app.post(
           targetUsername: existing.username,
           category: 'FINANCIAL',
           title: `Dispute ${status === 'APPROVED' ? 'Approved' : 'Rejected'} (${disputeId})`,
-          message: `Your dispute on ${existing.targetRecordType} ${existing.targetRecordId} was ${status} by Master Admin.${resolutionAdjustmentId ? ` Audited adjustment ${resolutionAdjustmentId} posted.` : ''} Note: ${reviewNote}`,
+          message: `Your dispute on ${existing.targetRecordType} ${existing.targetRecordId} was ${status} by Administrator.${resolutionAdjustmentId ? ` Audited adjustment ${resolutionAdjustmentId} posted.` : ''} Note: ${reviewNote}`,
           actor: req.messUser!.username,
         }),
       ]);
@@ -5185,7 +5310,7 @@ app.get(
         return;
       }
       const ctx = await resolveSpreadsheetContext(req, spreadsheetId);
-      const isMaster = req.messUser!.role === 'MASTER_ADMIN' && req.messUser!.username === 'MRINAL';
+      const isMaster = req.messUser!.role === 'MASTER_ADMIN';
       assertPerm(ctx.permissions, 'export_reports', req.messUser!.role, req.messUser!.username);
 
       const raw = await readAllMessData(
@@ -5199,7 +5324,7 @@ app.get(
       const rangeLabel = fromDate || toDate ? `${fromDate || 'START'} to ${toDate || 'END'}` : month;
 
       const pdf = await generateLedgerReportPdfBuffer({
-        brandName: raw.inspection.settings.brandName || 'MRINAL MESS',
+        brandName: raw.inspection.settings.brandName || 'THE MESS',
         rangeLabel,
         exportedBy: req.messUser!.username,
         includeAllMembers,
@@ -5234,7 +5359,7 @@ app.get(
       res.setHeader('Content-Type', 'application/pdf');
       res.setHeader(
         'Content-Disposition',
-        `attachment; filename="MRINAL_MESS_REPORT_${rangeLabel.replace(/[^A-Za-z0-9_-]/g, '_')}.pdf"`
+        `attachment; filename="THE_MESS_REPORT_${rangeLabel.replace(/[^A-Za-z0-9_-]/g, '_')}.pdf"`
       );
       res.send(pdf);
     } catch (err) {
@@ -5263,7 +5388,7 @@ app.post(
         return;
       }
       const ctx = await resolveSpreadsheetContext(req, spreadsheetId);
-      const isMaster = req.messUser!.role === 'MASTER_ADMIN' && req.messUser!.username === 'MRINAL';
+      const isMaster = req.messUser!.role === 'MASTER_ADMIN';
       assertPerm(ctx.permissions, 'export_reports', req.messUser!.role, req.messUser!.username);
 
       const raw = await readAllMessData(
@@ -5277,7 +5402,7 @@ app.post(
       const rangeLabel = fromDate || toDate ? `${fromDate || 'START'} to ${toDate || 'END'}` : month;
 
       const created = await exportReportToNewGoogleSheet(req.googleToken!, {
-        brandName: raw.inspection.settings.brandName || 'MRINAL MESS',
+        brandName: raw.inspection.settings.brandName || 'THE MESS',
         rangeLabel,
         exportedBy: req.messUser!.username,
         includeAllMembers,
@@ -5356,7 +5481,7 @@ async function startServer() {
   }
 
   app.listen(port, '0.0.0.0', () => {
-    console.log(`MRINAL MESS platform listening on http://0.0.0.0:${port}`);
+    console.log(`THE MESS — MEAL 2027 platform listening on http://0.0.0.0:${port}`);
   });
 }
 

@@ -1,17 +1,18 @@
 /**
- * MRINAL MESS — Code.gs
- * Server-side Web App entry point and automatic Master Database provisioning.
+ * THE MESS — MEAL 2027 · Code.gs
+ * Server-side Web App entry point and automatic database provisioning.
  * Spreadsheet ID is stored exclusively in Script Properties (never hardcoded in frontend).
  */
 
-var SPREADSHEET_PROPERTY_KEY = 'MRINAL_MESS_SPREADSHEET_ID';
-var MASTER_DB_TITLE = 'MRINAL MESS — MASTER DATABASE';
+var SPREADSHEET_PROPERTY_KEY = 'THE_MESS_SPREADSHEET_ID';
+var LEGACY_SPREADSHEET_PROPERTY_KEY = 'MRINAL_MESS_SPREADSHEET_ID';
+var MASTER_DB_TITLE = 'THE MESS — MEAL 2027 DATABASE';
 
 function doGet() {
   var tpl = HtmlService.createTemplateFromFile('Index');
   return tpl
     .evaluate()
-    .setTitle('MRINAL MESS — Private Mess Platform')
+    .setTitle('THE MESS — MEAL 2027 · Smart Mess Management')
     .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL)
     .addMetaTag('viewport', 'width=device-width, initial-scale=1.0');
 }
@@ -22,16 +23,20 @@ function include(filename) {
 
 function getSpreadsheet_() {
   var props = PropertiesService.getScriptProperties();
-  var ssId = props.getProperty(SPREADSHEET_PROPERTY_KEY);
+  var ssId = props.getProperty(SPREADSHEET_PROPERTY_KEY) || props.getProperty(LEGACY_SPREADSHEET_PROPERTY_KEY);
   if (!ssId) {
     return null;
+  }
+  if (!props.getProperty(SPREADSHEET_PROPERTY_KEY)) {
+    props.setProperty(SPREADSHEET_PROPERTY_KEY, ssId);
   }
   return SpreadsheetApp.openById(ssId);
 }
 
 /**
- * Automatically creates "MRINAL MESS — MASTER DATABASE" with all 15 normalized sheets,
- * saves its Spreadsheet ID into server-side Script Properties, and seeds initial members.
+ * Checks Script Properties for an existing database first.
+ * Otherwise creates "THE MESS — MEAL 2027 DATABASE" with all 18 normalized sheets,
+ * saves its Spreadsheet ID into server-side Script Properties, and never overwrites existing data.
  */
 function initializeMasterDatabase_() {
   return withWriteLock_(function () {
@@ -45,7 +50,7 @@ function initializeMasterDatabase_() {
     PropertiesService.getScriptProperties().setProperty(SPREADSHEET_PROPERTY_KEY, ss.getId());
     ensureAllTenSheets_(ss);
 
-    // Remove default blank Sheet1 if present and all 15 sheets exist
+    // Remove default blank Sheet1 if present and all 18 sheets exist
     var defSheet = ss.getSheetByName('Sheet1');
     if (defSheet && ss.getSheets().length > 1) {
       ss.deleteSheet(defSheet);
@@ -54,14 +59,34 @@ function initializeMasterDatabase_() {
   });
 }
 
+/**
+ * Setup Wizard Step 1: Create or verify "THE MESS — MEAL 2027 DATABASE" without overwriting existing data.
+ */
+function apiCreateDatabase() {
+  var existing = getSpreadsheet_();
+  var ss = initializeMasterDatabase_();
+  return {
+    ok: true,
+    alreadyExists: Boolean(existing),
+    spreadsheetId: ss.getId(),
+    spreadsheetTitle: ss.getName(),
+    message: existing
+      ? 'Existing database "' + ss.getName() + '" verified with all 18 sheets intact.'
+      : 'Database "' + ss.getName() + '" created successfully.',
+  };
+}
+
 function apiGetBootstrapStatus() {
   var ss = getSpreadsheet_();
   if (!ss) {
     return {
       ok: true,
+      initialized: false,
       databaseInitialized: false,
       hasAdminAccount: false,
-      usernames: ['MRINAL', 'SALMAN', 'SAJIB'],
+      spreadsheetTitle: '',
+      brandName: 'THE MESS',
+      tagline: 'MEAL 2027 · Smart Mess Management',
       maintenanceMode: false,
       maintenanceMessage: '',
     };
@@ -69,13 +94,11 @@ function apiGetBootstrapStatus() {
 
   var usersSheet = ss.getSheetByName(SHEET_NAMES.USERS);
   var hasAdmin = false;
-  var usernames = [];
   if (usersSheet && usersSheet.getLastRow() > 1) {
     var rows = usersSheet.getRange(2, 1, usersSheet.getLastRow() - 1, 6).getValues();
     rows.forEach(function (r) {
-      var uname = String(r[2] || '').trim().toUpperCase();
-      if (uname) usernames.push(uname);
-      if (uname === 'MRINAL' && String(r[5] || '').indexOf('sha256k$') === 0) {
+      var role = String(r[3] || '').trim().toUpperCase();
+      if (role === 'MASTER_ADMIN' && String(r[5] || '').indexOf('sha256k$') === 0) {
         hasAdmin = true;
       }
     });
@@ -84,10 +107,12 @@ function apiGetBootstrapStatus() {
 
   return {
     ok: true,
+    initialized: hasAdmin,
     databaseInitialized: true,
-    spreadsheetTitle: ss.getName(),
+    spreadsheetTitle: ss.getName() || MASTER_DB_TITLE,
     hasAdminAccount: hasAdmin,
-    usernames: usernames.length > 0 ? usernames : ['MRINAL', 'SALMAN', 'SAJIB'],
+    brandName: settings.brandName || 'THE MESS',
+    tagline: 'MEAL 2027 · Smart Mess Management',
     maintenanceMode: Boolean(settings.maintenanceMode),
     maintenanceMessage: settings.maintenanceMessage || '',
   };

@@ -57,9 +57,9 @@ export function MonthlyClosingPanel({
   const [validation, setValidation] = useState<MonthlyValidationResult | null>(null);
   const [closing, setClosing] = useState<MonthlyClosingRecord | null>(null);
   const [emailLogs, setEmailLogs] = useState<EmailLogEntry[]>([]);
-  const [previewUsername, setPreviewUsername] = useState('MRINAL');
+  const [previewUsername, setPreviewUsername] = useState(dashboard.members[0]?.username || '');
   const [reopenReason, setReopenReason] = useState('');
-  const [corrMember, setCorrMember] = useState(dashboard.members[0]?.username || 'MRINAL');
+  const [corrMember, setCorrMember] = useState(dashboard.members[0]?.username || '');
   const [corrAmount, setCorrAmount] = useState('');
   const [corrReason, setCorrReason] = useState('');
 
@@ -114,8 +114,7 @@ export function MonthlyClosingPanel({
   }, [previewUsername, validation]);
 
   const isClosed = closing?.status === 'CLOSED';
-  const isMaster =
-    !currentUser || (currentUser.role === 'MASTER_ADMIN' && currentUser.username === 'MRINAL');
+  const isMaster = !currentUser || currentUser.role === 'MASTER_ADMIN';
   const hasRetryable = emailLogs.some((l) => l.status === 'FAILED' || l.status === 'PENDING');
 
   const handleClosedMonthCorrection = (e: FormEvent) => {
@@ -245,7 +244,7 @@ export function MonthlyClosingPanel({
       title: `Reopen Closed Month (${targetMonth})`,
       targetTab: 'MONTHLY_CLOSINGS & ACTIVITY_LOG',
       description:
-        'Unlocks financial and meal editing for this month under Master Admin authority and records the reason in the immutable audit log.',
+        'Unlocks financial and meal editing for this month under Administrator authority and records the reason in the immutable audit log.',
       details: [`Period: ${targetMonth}`, `Reason: ${trimmed}`],
       confirmLabel: 'Reopen Month',
       destructive: true,
@@ -254,7 +253,7 @@ export function MonthlyClosingPanel({
         try {
           await reopenMonthApi(dashboard.inspection.spreadsheetId, targetMonth, trimmed);
           setReopenReason('');
-          setNotice(`Month ${targetMonth} reopened for Master Admin corrections.`);
+          setNotice(`Month ${targetMonth} reopened for Administrator corrections.`);
           await Promise.all([loadMonthClosing(targetMonth), onRefresh()]);
         } finally {
           setBusy(false);
@@ -470,7 +469,7 @@ export function MonthlyClosingPanel({
                   </div>
                 )}
               </div>
-          {/* Audited Closed-Month Admin Correction (MRINAL Only) */}
+          {/* Audited Closed-Month Admin Correction (Administrator Only) */}
           {isClosed && isMaster && (
             <form
               onSubmit={handleClosedMonthCorrection}

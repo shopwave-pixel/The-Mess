@@ -6,6 +6,8 @@
     dashboard: null,
     tab: 'dashboard',
     month: '',
+    setupDone: false,
+    setupNotice: '',
   };
 
   function esc(val) {
@@ -58,7 +60,7 @@
   function render() {
     var root = document.getElementById('app');
     if (!STATE.boot) {
-      root.innerHTML = '<div style="padding:48px;text-align:center;color:var(--muted);">Loading MRINAL MESS...</div>';
+      root.innerHTML = '<div style="padding:48px;text-align:center;color:var(--muted);">Loading THE MESS (MEAL 2027)...</div>';
       return;
     }
     if (!STATE.token) {
@@ -73,18 +75,19 @@
       root.innerHTML =
         '<div style="max-width:460px;margin:52px auto;padding:0 16px;">' +
         '  <div class="card">' +
+        '    <div style="font-size:11px;font-weight:700;letter-spacing:0.08em;color:var(--teal);margin-bottom:6px;">THE MESS · MEAL 2027</div>' +
         '    <div class="display" style="font-size:19px;font-weight:800;">Create Personal Password</div>' +
         '    <p style="font-size:13px;color:var(--muted);line-height:1.5;margin-top:6px;">' +
-        '      Member <b>' + esc(STATE.user.fullName) + '</b> (' + esc(STATE.user.loginId || STATE.user.username) + ') must replace their temporary password before entering MEAL 2027.' +
+        '      <b>' + esc(STATE.user.fullName) + '</b> (' + esc(STATE.user.loginId || STATE.user.username) + ') must set a new personal password before entering THE MESS.' +
         '    </p>' +
         '    <div id="rot-err" class="err" style="display:none;"></div>' +
-        '    <label style="font-size:12px;font-weight:600;">Current Temporary Password</label>' +
+        '    <label style="font-size:12px;font-weight:600;">Current Password</label>' +
         '    <input id="rot-cur" type="password" class="input" style="margin:6px 0 12px;" />' +
-        '    <label style="font-size:12px;font-weight:600;">New Personal Password (8+ chars, upper, lower, number)</label>' +
+        '    <label style="font-size:12px;font-weight:600;">New Password (10+ chars, upper, lower, number)</label>' +
         '    <input id="rot-new" type="password" class="input" style="margin:6px 0 12px;" />' +
         '    <label style="font-size:12px;font-weight:600;">Confirm New Password</label>' +
         '    <input id="rot-cnf" type="password" class="input" style="margin:6px 0 16px;" />' +
-        '    <button id="rot-btn" class="btn btn-teal" style="width:100%;">Save Personal Password &amp; Enter</button>' +
+        '    <button id="rot-btn" class="btn btn-teal" style="width:100%;">Save Password &amp; Continue</button>' +
         '  </div>' +
         '</div>';
 
@@ -92,13 +95,19 @@
         var cur = document.getElementById('rot-cur').value;
         var nxt = document.getElementById('rot-new').value;
         var cnf = document.getElementById('rot-cnf').value;
-        if (nxt !== cnf) {
+        if (nxt.length < 10) {
           var el = document.getElementById('rot-err');
           el.style.display = 'block';
-          el.textContent = 'New passwords do not match.';
+          el.textContent = 'New password must be at least 10 characters with upper, lower, and a number.';
           return;
         }
-        runGAS('apiChangeOwnPassword', STATE.token, cur, nxt)
+        if (nxt !== cnf) {
+          var el2 = document.getElementById('rot-err');
+          el2.style.display = 'block';
+          el2.textContent = 'New password and Confirm Password do not match.';
+          return;
+        }
+        runGAS('apiChangeOwnPassword', STATE.token, cur, nxt, cnf)
           .then(function (res) {
             if (res.token) STATE.token = res.token;
             STATE.user.mustChangePassword = false;
@@ -113,17 +122,79 @@
       return;
     }
 
-    var needSetup = !STATE.boot.databaseInitialized || !STATE.boot.hasAdminAccount;
-    var savedLoginId = localStorage.getItem('mrinal_mess_remembered_login_id') || '';
+    var step = STATE.setupDone
+      ? 3
+      : !STATE.boot.databaseInitialized
+      ? 1
+      : !STATE.boot.hasAdminAccount
+      ? 2
+      : 0;
+    var savedLoginId = localStorage.getItem('the_mess_remembered_login_id') || '';
     var maintBanner = STATE.boot.maintenanceMode
-      ? '<div class="err" style="background:#FFFBEB;border-color:#FDE68A;color:#92400E;"><b>Maintenance Mode Active:</b> ' + esc(STATE.boot.maintenanceMessage || 'Only Master Admin (MRINAL) may sign in.') + '</div>'
+      ? '<div class="err" style="background:#FFFBEB;border-color:#FDE68A;color:#92400E;"><b>Maintenance Mode Active:</b> ' + esc(STATE.boot.maintenanceMessage || 'Only the Administrator may sign in.') + '</div>'
       : '';
+
+    var stepProgress = step > 0
+      ? '<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-bottom:18px;">' +
+        ['1. Database', '2. Admin', '3. Ready'].map(function (lbl, idx) {
+          var sNum = idx + 1;
+          var active = sNum === step;
+          var done = sNum < step || step === 3;
+          return '<div style="padding:7px 8px;border-radius:8px;font-size:11px;font-weight:700;text-align:center;border:1px solid ' +
+            (active ? '#0F766E' : done ? '#99F6E4' : '#E2E8F0') +
+            ';background:' + (active ? '#F0FDFA' : done ? '#F0FDFA' : '#F8FAFC') +
+            ';color:' + (active || done ? '#0F766E' : '#64748B') + ';">' + lbl + '</div>';
+        }).join('') +
+        '</div>'
+      : '';
+
+    var cardBody = '';
+    if (step === 1) {
+      cardBody =
+        '<div style="font-size:12px;color:var(--muted);line-height:1.5;margin-bottom:16px;">' +
+        'Click below to create <b>THE MESS — MEAL 2027 DATABASE</b> with all 18 required Google Sheets tabs and store its ID securely in Script Properties.' +
+        '</div>' +
+        '<button id="db-btn" class="btn btn-teal" style="width:100%;">Create Database</button>';
+    } else if (step === 2) {
+      cardBody =
+        (STATE.setupNotice ? '<div style="margin-bottom:12px;padding:10px 12px;border-radius:8px;background:#F0FDFA;border:1px solid #99F6E4;color:#0F766E;font-size:12px;font-weight:600;">' + esc(STATE.setupNotice) + '</div>' : '') +
+        '<label style="font-size:12px;font-weight:600;">Admin Display Name</label>' +
+        '<input id="su-name" type="text" class="input" placeholder="e.g., Mess Administrator" style="margin:6px 0 12px;" />' +
+        '<label style="font-size:12px;font-weight:600;">Admin Login ID</label>' +
+        '<input id="su-lid" type="text" class="input" value="ADMIN001" style="margin:6px 0 12px;text-transform:uppercase;" />' +
+        '<label style="font-size:12px;font-weight:600;">Password (10+ chars, upper, lower &amp; number)</label>' +
+        '<input id="su-pwd" type="password" class="input" style="margin:6px 0 12px;" />' +
+        '<label style="font-size:12px;font-weight:600;">Confirm Password</label>' +
+        '<input id="su-cnf" type="password" class="input" style="margin:6px 0 16px;" />' +
+        '<button id="su-btn" class="btn btn-teal" style="width:100%;">Create Admin Account</button>';
+    } else if (step === 3) {
+      cardBody =
+        '<div style="display:grid;gap:8px;margin-bottom:16px;font-size:12px;">' +
+        '  <div style="padding:10px 12px;border-radius:8px;background:#F0FDFA;border:1px solid #99F6E4;color:#0F766E;font-weight:600;">Database created successfully</div>' +
+        '  <div style="padding:10px 12px;border-radius:8px;background:#F0FDFA;border:1px solid #99F6E4;color:#0F766E;font-weight:600;">Admin account created successfully</div>' +
+        '  <div style="padding:10px 12px;border-radius:8px;background:#F0FDFA;border:1px solid #99F6E4;color:#0F766E;font-weight:600;">Login page ready</div>' +
+        '</div>' +
+        '<button id="go-login-btn" class="btn btn-primary" style="width:100%;">Go to Login</button>';
+    } else {
+      cardBody =
+        '<label style="font-size:12px;font-weight:600;">Login ID</label>' +
+        '<input id="lg-user" type="text" class="input" value="' + esc(savedLoginId) + '" placeholder="e.g., ADMIN001 or MEMBER001" style="margin:6px 0 14px;text-transform:uppercase;" />' +
+        '<label style="font-size:12px;font-weight:600;">Password</label>' +
+        '<div style="position:relative;margin:6px 0 12px;">' +
+        '  <input id="lg-pwd" type="password" class="input" style="padding-right:64px;" placeholder="Enter password" />' +
+        '  <button id="lg-toggle" type="button" style="position:absolute;right:8px;top:50%;transform:translateY(-50%);background:none;border:none;font-size:11px;font-weight:600;color:var(--teal);cursor:pointer;">Show</button>' +
+        '</div>' +
+        '<label style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted);margin-bottom:16px;">' +
+        '  <input id="lg-rem" type="checkbox" ' + (savedLoginId ? 'checked' : '') + ' /> Remember Login ID' +
+        '</label>' +
+        '<button id="lg-btn" class="btn btn-primary" style="width:100%;">Login</button>';
+    }
 
     root.innerHTML =
       '<div style="min-height:100vh;display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));background:var(--bg);">' +
       '  <div style="background:#0B1324;color:#fff;padding:48px 36px;display:flex;flex-direction:column;justify-content:space-between;">' +
       '    <div>' +
-      '      <div class="display" style="font-size:22px;font-weight:800;letter-spacing:-0.02em;">MRINAL MESS</div>' +
+      '      <div class="display" style="font-size:24px;font-weight:800;letter-spacing:-0.02em;">THE MESS</div>' +
       '      <div style="font-size:12px;color:#14B8A6;margin-top:4px;font-weight:600;">MEAL 2027 · Smart Mess Management</div>' +
       '      <p style="margin-top:28px;font-size:14px;line-height:1.6;color:#CBD5E1;max-width:420px;">' +
       '        Unified financial ledger, transparent Lunch &amp; Dinner accounting, monthly closing locks, and private member statements.' +
@@ -132,49 +203,58 @@
       '    <div style="font-size:11px;color:#94A3B8;">Private Member Access · Currency BDT (৳) · Asia/Dhaka</div>' +
       '  </div>' +
       '  <div style="display:flex;align-items:center;justify-content:center;padding:36px 20px;">' +
-      '    <div class="card" style="width:100%;max-width:420px;">' +
-      '      <div style="margin-bottom:20px;">' +
-      '        <div class="display" style="font-size:20px;font-weight:800;letter-spacing:-0.02em;">' + (needSetup ? 'Initial Workspace Setup' : 'Sign In to MRINAL MESS') + '</div>' +
-      '        <div style="font-size:12px;color:var(--muted);margin-top:4px;">' + (needSetup ? 'Initialize 18-sheet Master Database & Master Admin.' : 'Enter your assigned Login ID and password.') + '</div>' +
+      '    <div class="card" style="width:100%;max-width:440px;">' +
+      stepProgress +
+      '      <div style="margin-bottom:18px;">' +
+      '        <div class="display" style="font-size:20px;font-weight:800;letter-spacing:-0.02em;">' +
+      (step === 1 ? 'Step 1 · Database Setup' : step === 2 ? 'Step 2 · Create Admin Account' : step === 3 ? 'Setup Complete' : 'Sign in to THE MESS') +
+      '</div>' +
+      '        <div style="font-size:12px;color:var(--muted);margin-top:4px;">' +
+      (step === 0 ? 'MEAL 2027 · Smart Mess Management' : 'THE MESS — First-Time Workspace Setup') +
+      '</div>' +
       '      </div>' +
       maintBanner +
       '      <div id="auth-err" class="err" style="display:none;"></div>' +
-      (needSetup
-        ? '<label style="font-size:12px;font-weight:600;">Admin Login ID</label>' +
-          '<input id="su-lid" type="text" class="input" value="MRINAL001" style="margin:6px 0 12px;text-transform:uppercase;" />' +
-          '<label style="font-size:12px;font-weight:600;">Master Admin Password (8+ chars, upper, lower &amp; number)</label>' +
-          '<input id="su-pwd" type="password" class="input" style="margin:6px 0 14px;" />' +
-          '<button id="su-btn" class="btn btn-teal" style="width:100%;">Create Master Database &amp; Claim MRINAL</button>'
-        : '<label style="font-size:12px;font-weight:600;">Login ID</label>' +
-          '<input id="lg-user" type="text" class="input" value="' + esc(savedLoginId) + '" placeholder="e.g., MRINAL001 or SALMAN001" style="margin:6px 0 14px;text-transform:uppercase;" />' +
-          '<label style="font-size:12px;font-weight:600;">Password</label>' +
-          '<div style="position:relative;margin:6px 0 12px;">' +
-          '  <input id="lg-pwd" type="password" class="input" style="padding-right:64px;" placeholder="Enter password" />' +
-          '  <button id="lg-toggle" type="button" style="position:absolute;right:8px;top:50%;transform:translateY(-50%);background:none;border:none;font-size:11px;font-weight:600;color:var(--teal);cursor:pointer;">Show</button>' +
-          '</div>' +
-          '<label style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted);margin-bottom:16px;">' +
-          '  <input id="lg-rem" type="checkbox" ' + (savedLoginId ? 'checked' : '') + ' /> Remember Login ID' +
-          '</label>' +
-          '<button id="lg-btn" class="btn btn-primary" style="width:100%;">Sign In</button>') +
+      cardBody +
       '    </div>' +
       '  </div>' +
       '</div>';
 
-    if (needSetup) {
-      document.getElementById('su-btn').onclick = function () {
-        var lid = document.getElementById('su-lid').value;
-        var pwd = document.getElementById('su-pwd').value;
-        runGAS('apiSetupMasterAdmin', pwd, lid)
+    if (step === 1) {
+      document.getElementById('db-btn').onclick = function () {
+        runGAS('apiCreateDatabase')
           .then(function (res) {
-            STATE.token = res.token;
-            STATE.user = res.user;
-            return refreshDashboard();
+            STATE.setupNotice = res.message || 'Database created successfully.';
+            return loadBoot();
           })
           .catch(function (err) {
             var el = document.getElementById('auth-err');
             el.style.display = 'block';
             el.textContent = err.message;
           });
+      };
+    } else if (step === 2) {
+      document.getElementById('su-btn').onclick = function () {
+        var name = document.getElementById('su-name').value;
+        var lid = document.getElementById('su-lid').value;
+        var pwd = document.getElementById('su-pwd').value;
+        var cnf = document.getElementById('su-cnf').value;
+        runGAS('apiSetupAdminAccount', { adminDisplayName: name, loginId: lid, password: pwd, confirmPassword: cnf })
+          .then(function () {
+            STATE.setupDone = true;
+            return loadBoot();
+          })
+          .catch(function (err) {
+            var el = document.getElementById('auth-err');
+            el.style.display = 'block';
+            el.textContent = err.message;
+          });
+      };
+    } else if (step === 3) {
+      document.getElementById('go-login-btn').onclick = function () {
+        STATE.setupDone = false;
+        STATE.setupNotice = '';
+        loadBoot();
       };
     } else {
       var toggleBtn = document.getElementById('lg-toggle');
@@ -195,9 +275,9 @@
           return;
         }
         if (document.getElementById('lg-rem').checked && u) {
-          localStorage.setItem('mrinal_mess_remembered_login_id', u);
+          localStorage.setItem('the_mess_remembered_login_id', u);
         } else {
-          localStorage.removeItem('mrinal_mess_remembered_login_id');
+          localStorage.removeItem('the_mess_remembered_login_id');
         }
         runGAS('apiLogin', u, p)
           .then(function (res) {
@@ -221,6 +301,7 @@
   function renderWorkspace(root) {
     var d = STATE.dashboard;
     var k = d.kpis;
+    var roleLabel = STATE.user.role === 'MASTER_ADMIN' ? 'Member (Admin) · Administrator' : 'Member';
     var rows = d.memberSummaries.map(function (m) {
       return '<tr>' +
         '<td class="mono"><b>' + esc(m.username) + '</b></td>' +
@@ -237,12 +318,15 @@
       '<div class="shell">' +
       '  <aside class="sidebar">' +
       '    <div>' +
-      '      <div class="display" style="font-size:17px;font-weight:800;padding:8px 12px 18px;color:#fff;">MRINAL MESS</div>' +
+      '      <div style="padding:8px 12px 18px;">' +
+      '        <div class="display" style="font-size:18px;font-weight:800;color:#fff;">THE MESS</div>' +
+      '        <div style="font-size:11px;color:#14B8A6;font-weight:600;margin-top:2px;">MEAL 2027 · Smart Mess Management</div>' +
+      '      </div>' +
       '      <button class="nav-btn active">Dashboard</button>' +
       '    </div>' +
       '    <div style="padding:12px;">' +
-      '      <div class="mono" style="font-size:12px;font-weight:600;color:#fff;">' + esc(STATE.user.loginId || STATE.user.username) + '</div>' +
-      '      <div style="font-size:11px;color:#94A3B8;margin-bottom:12px;">' + esc(STATE.user.username) + ' · ' + esc(STATE.user.role) + '</div>' +
+      '      <div class="mono" style="font-size:12px;font-weight:600;color:#fff;">' + esc(STATE.user.fullName || STATE.user.loginId || STATE.user.username) + '</div>' +
+      '      <div style="font-size:11px;color:#94A3B8;margin-bottom:12px;">' + esc(STATE.user.loginId || STATE.user.username) + ' · ' + esc(roleLabel) + '</div>' +
       '      <button id="btn-logout" class="btn" style="width:100%;">Sign Out</button>' +
       '    </div>' +
       '  </aside>' +
